@@ -1,0 +1,33 @@
+/* =====================================================================================
+   web.css — só o que é EXCLUSIVO da página web dos proprietários. O resto do visual vem de site.css
+   (cópia do sistema da loja), para as telas ficarem iguais às do sistema.
+   ===================================================================================== */
+
+/* gráfico de barras simples (vendas por dia) */
+.barras { display: flex; align-items: flex-end; gap: 3px; height: 160px; padding-top: 8px; }
+.barras div { flex: 1; background: var(--destaque-suave); border-top: 2px solid var(--destaque); border-radius: 3px 3px 0 0; min-height: 2px; }
+.barras div:hover { background: var(--destaque); }
+.barras-legenda { display: flex; justify-content: space-between; font-size: 12px; color: var(--texto-3); margin-top: 6px; }
+
+/* duas colunas de painéis lado a lado (quebra no celular) */
+.grade2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 16px; }
+.grade2 > div { min-width: 0; }
+
+/* situação da loja na barra do topo */
+.status-loja { margin-left: 16px; display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--texto-2); }
+@media (max-width: 700px) { .status-loja .dica-status { display: none; } }
+
+/* tabela da web: sem largura mínima grande (cabe no celular, rola se precisar) */
+.tabela.tabela-web { min-width: 0; }
+.tabela.tabela-web td, .tabela.tabela-web th { padding: 9px 14px; white-space: nowrap; }
+.tabela.tabela-web td.quebra { white-space: normal; min-width: 200px; }
+.tabela tr.cancelada td { color: var(--texto-3); text-decoration: line-through; }
+.tabela tr.cancelada td .selo { text-decoration: none; }
+.tabela tfoot th.num, .tabela th.num { text-align: right; }
+
+.atalhos-periodo { display: flex; flex-wrap: wrap; gap: 6px; }
+.carregando { text-align: center; color: var(--texto-3); padding: 48px; }
+.dialogo .tabela-rolagem { max-height: 55vh; overflow: auto; }
+.dialogo-largo { width: min(900px, calc(100vw - 32px)); }
+.secao + .secao { margin-top: 16px; }
+.indicador-extra { font-size: 12px; color: var(--texto-3); }
