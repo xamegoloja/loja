@@ -1,0 +1,59 @@
+<!doctype html>
+<!-- =====================================================================================
+     index.html — SISTEMA WEB DOS PROPRIETÁRIOS (só consulta) — fase 2 do docs/ESTUDO_NUVEM.md
+     -------------------------------------------------------------------------------------
+     Página publicada no GitHub Pages (repositório xamegoloja/loja). Lê a CÓPIA dos dados que o
+     servidor da loja envia para o Supabase (Servicos/NuvemSincronizacao.cs). Não altera nada.
+     Login: e-mail e senha do proprietário (Supabase Auth; só quem está na tabela "proprietario" vê dados).
+     Lógica em app.js, visual em estilo.css, endereço/chave pública em config.js.
+     ===================================================================================== -->
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Loja Xamego</title>
+  <link rel="stylesheet" href="estilo.css">
+</head>
+<body>
+  <!-- tela de login -->
+  <section id="tela-login" class="login" hidden>
+    <form id="form-login" class="cartao login-caixa">
+      <h1>Loja Xamego</h1>
+      <p class="sub">Acesso dos proprietários</p>
+      <label>E-mail <input type="email" id="email" autocomplete="username" required></label>
+      <label>Senha <input type="password" id="senha" autocomplete="current-password" required></label>
+      <button type="submit" class="botao">Entrar</button>
+      <p id="msg-login" class="erro"></p>
+    </form>
+  </section>
+
+  <!-- sistema -->
+  <section id="tela-app" hidden>
+    <header class="topo">
+      <div class="marca">Loja Xamego</div>
+      <div id="status-loja" class="status"></div>
+      <button id="sair" class="botao-link" title="Sair">Sair</button>
+    </header>
+    <nav class="abas" id="abas">
+      <button data-aba="painel" class="ativa">Painel</button>
+      <button data-aba="vendas">Vendas</button>
+      <button data-aba="produtos">Produtos</button>
+      <button data-aba="caixa">Caixa</button>
+      <button data-aba="receber">A receber</button>
+      <button data-aba="pagar">A pagar</button>
+    </nav>
+    <main id="conteudo" class="conteudo"></main>
+  </section>
+
+  <!-- janela de detalhes (itens da venda, movimentos...) -->
+  <dialog id="janela">
+    <div class="janela-topo"><strong id="janela-titulo"></strong><button class="botao-link" id="janela-fechar">Fechar</button></div>
+    <div id="janela-corpo"></div>
+  </dialog>
+
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
