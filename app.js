@@ -1,8 +1,9 @@
 // =====================================================================================
-// app.js — SISTEMA WEB DOS PROPRIETÁRIOS (só consulta) — fase 2 do docs/ESTUDO_NUVEM.md
+// app.js — SISTEMA WEB DOS PROPRIETÁRIOS — consulta (fase 2) e base das alterações pela web (alteracoes.js)
 // -------------------------------------------------------------------------------------
 // O QUE FAZ: login do proprietário e telas de consulta (início, vendas, sessões de caixa, produtos,
-// contas a receber, contas a pagar) lendo a CÓPIA que o servidor da loja manda para o Supabase. NÃO altera nada.
+// contas a receber, contas a pagar) lendo a CÓPIA que o servidor da loja manda para o Supabase. As alterações
+// (grupos e produtos, só com a loja desligada) ficam em alteracoes.js e viram PEDIDOS que a loja aplica ao ligar.
 // QUEM CHAMA: index.html (publicado no GitHub Pages).
 // VISUAL: usa as mesmas classes do sistema da loja (css/site.css é cópia do sistema): .cabecalho, .indicadores,
 //   .painel, .tabela, .selo, .barra-busca, .dialogo... e os mesmos ícones (Navegacao/Icones.cs) e temas.
@@ -38,6 +39,12 @@ const ICONES = {
   "ok": "<circle cx='12' cy='12' r='8.5'/><path d='m8.3 12.2 2.5 2.5 5-5'/>",
   "alerta": "<path d='M12 4 2.8 19.5h18.4z'/><path d='M12 10v4.5M12 17.3v.2'/>",
   "relogio": "<circle cx='12' cy='12' r='8.5'/><path d='M12 7.5V12l3 2'/>",
+  "grupos-produtos": "<path d='M3.5 7A1.5 1.5 0 0 1 5 5.5h4.2l2 2H19A1.5 1.5 0 0 1 20.5 9v9a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 18z'/>",
+  "mais": "<path d='M12 5v14M5 12h14'/>",
+  "movimento": "<path d='M4 7h13l-3-3M20 17H7l3 3'/>",
+  "inativo": "<circle cx='12' cy='12' r='8.5'/><path d='M8.5 12h7'/>",
+  "lixeira": "<path d='M4.5 7h15M9.5 7V4.5h5V7M6.5 7l1 13h9l1-13M10 11v5.5M14 11v5.5'/>",
+  "editar": "<path d='M4 20h4L19 9l-4-4L4 16z'/><path d='m13.5 6.5 4 4'/>",
   "bloqueio": "<circle cx='12' cy='12' r='8.5'/><path d='M6 6l12 12'/>",
 };
 const ico = (nome, tam = 20) =>
@@ -202,7 +209,9 @@ async function statusLoja() {
     if (s.situacao === "LIGADO" && minutos <= 5) st = selo("Loja ligada", "verde");
     else if (s.situacao === "LIGADO") st = selo("Sem sinal desde " + new Date(s.ultimo_sinal).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" }), "laranja");
     else st = selo("Loja desligada", "cinza");
-    $("#status-loja").innerHTML = `${st}<span class="dica-status">dados até ${DH(s.dados_ate)}</span>`;
+    // com a loja desligada, o proprietário pode pedir alterações (alteracoes.js; a regra é do banco: pode_alterar)
+    const pode = await atualizarPode();
+    $("#status-loja").innerHTML = `${st}${pode ? selo("Alterações liberadas", "verde") : ""}<span class="dica-status">dados até ${DH(s.dados_ate)}</span>`;
   } catch { /* sem status: não impede o resto */ }
 }
 
@@ -433,6 +442,7 @@ async function verSessao(id) {
 
 // ================================================================== PRODUTOS
 async function abaProdutos(c) {
+  const pode = await atualizarPode();   // loja desligada: aparece "Novo produto" e o "Alterar" na janela do produto
   c.innerHTML = `
     ${cabecalho("Produtos", "Preço, estoque e movimentos. Busque pelo código, código de barras ou descrição.")}
     <div class="painel barra-busca">
@@ -440,11 +450,13 @@ async function abaProdutos(c) {
       <label class="check"><input type="checkbox" id="p-ativos" checked> Só ativos</label>
       <button class="btn btn-primario" id="p-ver">Buscar</button>
       <button class="btn" id="p-top">${ico("relatorios", 18)} Mais vendidos (30 dias)</button>
+      ${pode ? `<button class="btn" id="p-novo">${ico("mais", 18)} Novo produto</button>` : ""}
     </div>
     <div id="p-res"></div>`;
   $("#p-ver").onclick = buscarProdutos;
   $("#p-busca").onkeydown = (e) => { if (e.key === "Enter") buscarProdutos(); };
   $("#p-top").onclick = maisVendidos;
+  if (pode) $("#p-novo").onclick = () => fichaProduto(null);
   $("#p-busca").focus();
 }
 
@@ -470,7 +482,12 @@ async function buscarProdutos() {
   else for (const palavra of t.split(/\s+/)) q = q.ilike("descricao", `%${palavra}%`);
   if ($("#p-ativos").checked) q = q.eq("ativo", true);
   const n = novoPedido("produtos");
-  const lista = await uma(q.order("descricao").limit(200));
+  const [lista, pend] = await Promise.all([
+    uma(q.order("descricao").limit(200)),
+    // produtos com alteração pedida pela web e ainda não aplicada na loja (marca na lista)
+    todas(() => sb.from("alteracao").select("chave").eq("tipo", "PRODUTO").eq("acao", "ALTERAR").eq("situacao", "PENDENTE")),
+  ]);
+  const comPedido = new Set(pend.map((x) => x.chave));
   if (!atual("produtos", n)) return;
   res.innerHTML = `
     <div class="sub" style="margin:0 0 10px">${lista.length === 200 ? "Mostrando os 200 primeiros — refine a busca." : lista.length + " produto(s)."} Clique para ver os movimentos.</div>
@@ -481,19 +498,22 @@ async function buscarProdutos() {
           cel: [`<span class="mono">${h(p.codigo)}</span>`, h(p.descricao),
                 promo ? `${R(atual)}<span class="preco-promo">promoção (normal ${R(p.preco_venda)})</span>` : R(atual), R(precoVista(p)),
                 `<span class="${est <= 0 ? "estoque-baixo" : ""}">${Q(est)}</span>`, D(p.data_ultima_venda), D(p.data_ultima_compra),
-                p.ativo ? selo("Ativo", "verde") : selo("Inativo", "cinza")] };
+                (p.ativo ? selo("Ativo", "verde") : selo("Inativo", "cinza")) + (comPedido.has(p.produto_id) ? " " + selo("Alteração pendente", "laranja") : "")] };
       }))}`;
   res.querySelectorAll("[data-prod]").forEach((tr) => (tr.onclick = () => verProduto(Number(tr.dataset.prod))));
 }
 
 async function verProduto(id) {
   const [p] = await uma(sb.from("produto").select("*").eq("produto_id", id));
-  const [movs, vendas] = await Promise.all([
+  const [movs, vendas, pend] = await Promise.all([
     todas(() => sb.from("movimento_estoque").select("*").eq("produto_id", id).order("data_hora", { ascending: false })),
     todas(() => sb.from("venda_item").select("quantidade,total").eq("produto_id", id)),
+    pendenteDe("PRODUTO", id),
   ]);
   const est = Number(p.estoque_atual);
   abrir(`${p.codigo} — ${p.descricao}`, `
+    ${pend ? `<div class="nota">Alteração pedida pela web (nº ${pend.id}), ainda não aplicada na loja: ${h(listaMudancas(pend.dados, pend.anterior, 99))}.</div>` : ""}
+    ${PODE ? `<div class="dialogo-acoes" style="margin:0 0 12px"><button class="btn btn-primario" id="prod-alterar">${ico("editar", 18)} ${pend ? "Corrigir a alteração" : "Alterar este produto"}</button></div>` : ""}
     <div class="sub" style="margin:0 0 12px">Grupo ${h(nomeGrupo(p.grupo_id))}${p.marca ? " · " + h(p.marca) : ""}${p.referencia ? " · ref. " + h(p.referencia) : ""}
       · barras ${h(p.codigo_barras || "—")} · NCM ${h(p.ncm || "—")} ${p.ativo ? "" : selo("Inativo", "cinza")}</div>
     ${indicadores(
@@ -504,6 +524,7 @@ async function verProduto(id) {
     ${tabela([{ t: "Data/hora" }, { t: "Tipo" }, { t: "Qtd", n: 1 }, { t: "Saldo", n: 1 }, { t: "Observação", q: 1 }],
       movs.map((m) => ({ cel: [DH(m.data_hora), h(m.tipo), `<span class="${m.quantidade < 0 ? "negativo" : "positivo"}">${Q(m.quantidade)}</span>`, Q(m.saldo_apos), h(m.observacao || "")] })),
       null, "Movimentos de estoque <span class=\"dica\">últimos 2 meses</span>")}`);
+  if (PODE) $("#prod-alterar").onclick = () => fichaProduto(p, pend);
 }
 
 async function maisVendidos() {
@@ -581,4 +602,5 @@ async function abaPagar(c) {
       null, "Pagas nos últimos 2 meses")}`;
 }
 
-iniciar();
+// começa depois que todos os scripts da página carregaram (alteracoes.js acrescenta telas ao menu)
+window.addEventListener("DOMContentLoaded", iniciar);
