@@ -45,6 +45,7 @@ const ICONES = {
   "inativo": "<circle cx='12' cy='12' r='8.5'/><path d='M8.5 12h7'/>",
   "lixeira": "<path d='M4.5 7h15M9.5 7V4.5h5V7M6.5 7l1 13h9l1-13M10 11v5.5M14 11v5.5'/>",
   "editar": "<path d='M4 20h4L19 9l-4-4L4 16z'/><path d='m13.5 6.5 4 4'/>",
+  "conferencia-estoque": "<rect x='6' y='3' width='12' height='18' rx='2'/><path d='M9 10l2 2 4-4M9 16h6'/>",
   "bloqueio": "<circle cx='12' cy='12' r='8.5'/><path d='M6 6l12 12'/>",
 };
 const ico = (nome, tam = 20) =>

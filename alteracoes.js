@@ -417,7 +417,7 @@ async function abaAlteracoes(c) {
   const nomeSit = { PENDENTE: "Pendente", APLICADA: "Aplicada", RECUSADA: "Recusada", CANCELADA: "Cancelada" };
   const linha = (x) => ({ cls: "clicavel", attr: `data-ver="${x.id}"`,
     cel: [`<span class="mono">${x.id}</span>`, DH(new Date(x.criado_em).toLocaleString("sv-SE")), h(x.criado_nome || ""),
-          h((x.tipo === "GRUPO" ? "Grupo" : "Produto") + (x.acao === "INCLUIR" ? " novo" : "")), h(x.resumo || ""),
+          h(({ GRUPO: "Grupo", PRODUTO: "Produto", ESTOQUE: "Acerto de estoque" }[x.tipo] || x.tipo) + (x.acao === "INCLUIR" ? " novo" : "")), h(x.resumo || ""),
           selo(nomeSit[x.situacao], cor[x.situacao]),
           h(x.resultado || "") + (x.aplicada_em ? ` <span class="dica">${DH(new Date(x.aplicada_em).toLocaleString("sv-SE"))}</span>` : "")] });
   const cols = [{ t: "Nº" }, { t: "Pedido em" }, { t: "Por" }, { t: "Tipo" }, { t: "O que muda", q: 1 }, { t: "Situação" }, { t: "Resultado na loja", q: 1 }];
@@ -430,7 +430,8 @@ async function abaAlteracoes(c) {
       indicador("bloqueio", "vermelho", "Recusadas (60 dias)", N(outras.filter((x) => x.situacao === "RECUSADA").length), "veja o motivo e refaça"))}
     <div class="painel barra-busca">
       ${PODE ? `<button class="btn btn-primario" id="a-novo-prod">${ico("mais", 18)} Novo produto</button>
-                <button class="btn" id="a-novo-grupo">${ico("mais", 18)} Novo grupo</button>` : ""}
+                <button class="btn" id="a-novo-grupo">${ico("mais", 18)} Novo grupo</button>
+                <a class="btn" href="#estoque">${ico("produtos", 18)} Acerto de estoque</a>` : ""}
       <span class="dica">Clique num pedido para ver campo a campo${PODE ? ", corrigir ou cancelar" : ""}.</span>
     </div>
     ${tabela(cols, pend.map(linha), null, "Pendentes")}
@@ -449,6 +450,7 @@ async function abaAlteracoes(c) {
 
 // Detalhe do pedido: campo a campo (antes → depois) e botões Corrigir / Cancelar
 async function verPedido(x) {
+  if (x.tipo === "ESTOQUE") return verPedidoEstoque(x);
   const campos = x.tipo === "GRUPO" ? { grupo_id: { rot: "Código", t: "n", d: 0 }, descricao: { rot: "Descrição", t: "t" }, ativo: { rot: "Situação", t: "b" } } : { ...CAMPO, grupo_id: { rot: "Grupo", t: "n", d: 0 } };
   const linhas = Object.keys(x.dados).map((k) => {
     const c = campos[k] || { rot: k, t: "t" };
@@ -477,6 +479,26 @@ async function verPedido(x) {
   }
   const refazer = $("#pd-refazer");
   if (refazer) refazer.onclick = async () => fichaProduto((await uma(sb.from("produto").select("*").eq("produto_id", x.chave)))[0]);
+}
+
+// Detalhe de um acerto de estoque: produto, estoque que a web via, contado e diferença
+function verPedidoEstoque(x) {
+  const itens = x.dados.itens || [];
+  const pendente = x.situacao === "PENDENTE";
+  abrir(`Pedido nº ${x.id} — acerto de estoque`, `
+    <div class="sub" style="margin:0 0 12px">${h(x.criado_nome || "")} em ${new Date(x.criado_em).toLocaleString("pt-BR")} · motivo: ${h(x.dados.motivo || "")}</div>
+    ${x.resultado ? `<div class="aviso ${x.situacao === "APLICADA" ? "aviso-ok" : "aviso-erro"}">${ico(x.situacao === "APLICADA" ? "ok" : "bloqueio", 18)}<span>${h(x.resultado)}</span></div>` : ""}
+    ${tabela([{ t: "Código" }, { t: "Descrição", q: 1 }, { t: "Estoque", n: 1 }, { t: "Contado", n: 1 }, { t: "Diferença", n: 1 }],
+      itens.map((i) => { const d = i.contado - i.antes;
+        return { cel: [`<span class="mono">${h(i.codigo)}</span>`, h(i.descricao), Q(i.antes), `<b>${Q(i.contado)}</b>`,
+          `<span class="${d < 0 ? "negativo" : "positivo"}">${d > 0 ? "+" : ""}${Q(d)}</span>`] }; }),
+      [`${itens.length} produto(s)`, "", "", "", ""])}
+    ${pendente && PODE ? `<div class="dialogo-acoes"><button class="btn" id="pd-cancelar">${ico("lixeira", 18)} Cancelar o pedido</button>
+       <button class="btn btn-primario" id="pd-corrigir">${ico("editar", 18)} Corrigir</button></div>` : ""}`);
+  if (pendente && PODE) {
+    $("#pd-cancelar").onclick = () => cancelarPedido(x.id, true);
+    $("#pd-corrigir").onclick = () => corrigirAcerto(x);
+  }
 }
 
 async function cancelarPedido(id, recarregar) {
