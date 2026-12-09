@@ -143,25 +143,42 @@ async function abaEstoque(c) {
   };
 
   // ---- lista da contagem
+  // foco: produto cujo campo "Contado" recebe o cursor ao redesenhar (null = cursor na busca).
+  const celDif = (i) => {
+    const d = i.contado == null ? null : i.contado - i.antes;
+    return d == null ? `<span class="dica">não contado</span>` : d === 0 ? `<span class="dica">igual</span>`
+      : `<span class="${d < 0 ? "negativo" : "positivo"}">${d > 0 ? "+" : ""}${Q(d)}</span>`;
+  };
+  const rodapeDif = () => `${[...ACERTO.itens.values()].filter((i) => i.contado != null && i.contado !== i.antes).length} com diferença (vão para a loja)`;
   function desenhar(foco) {
     const itens = [...ACERTO.itens.values()];
-    const dif = itens.filter((i) => i.contado != null && i.contado !== i.antes);
     $("#e-lista").innerHTML = tabela(
       [{ t: "Código" }, { t: "Descrição", q: 1 }, { t: "Estoque", n: 1 }, { t: "Contado", n: 1 }, { t: "Diferença", n: 1 }, { t: "" }],
-      itens.map((i) => {
-        const d = i.contado == null ? null : i.contado - i.antes;
-        return { attr: `data-item="${i.produto_id}"`, cel: [`<span class="mono">${h(i.codigo)}</span>`, h(i.descricao), Q(i.antes),
-          `<input class="num e-contado" inputmode="decimal" style="width:90px" value="${i.contado == null ? "" : String(i.contado).replace(".", ",")}">`,
-          d == null ? `<span class="dica">não contado</span>` : d === 0 ? `<span class="dica">igual</span>` : `<span class="${d < 0 ? "negativo" : "positivo"}">${d > 0 ? "+" : ""}${Q(d)}</span>`,
-          `<button class="btn btn-pequeno e-tirar" title="Tirar da lista">${ico("lixeira", 16)}</button>`] };
-      }),
-      [`${itens.length} produto(s)`, `${dif.length} com diferença (vão para a loja)`, "", "", "", ""],
+      itens.map((i) => ({ attr: `data-item="${i.produto_id}"`, cel: [`<span class="mono">${h(i.codigo)}</span>`, h(i.descricao), Q(i.antes),
+        `<input class="num e-contado" inputmode="decimal" style="width:90px" value="${i.contado == null ? "" : String(i.contado).replace(".", ",")}">`,
+        celDif(i),
+        `<button class="btn btn-pequeno e-tirar" title="Tirar da lista">${ico("lixeira", 16)}</button>`] })),
+      [`${itens.length} produto(s)`, rodapeDif(), "", "", "", ""],
       "Contagem");
-    $("#e-lista").querySelectorAll("tr[data-item]").forEach((tr) => {
+    const campos = [...$("#e-lista").querySelectorAll(".e-contado")];
+    $("#e-lista").querySelectorAll("tr[data-item]").forEach((tr, n) => {
       const id = Number(tr.dataset.item), i = ACERTO.itens.get(id);
-      const inp = tr.querySelector(".e-contado");
-      inp.onchange = () => { const v = lerNumero(inp.value); i.contado = v == null || Number.isNaN(v) ? null : v; guardarRascunho(); desenhar(); };
-      inp.onkeydown = (e) => { if (e.key === "Enter") { inp.onchange(); $("#e-busca").focus(); } };
+      const inp = campos[n];
+      // Ao mudar o contado, atualiza só a linha e o rodapé (sem redesenhar a lista, para o cursor não se perder).
+      inp.onchange = () => {
+        const v = lerNumero(inp.value); i.contado = v == null || Number.isNaN(v) ? null : v;
+        tr.children[4].innerHTML = celDif(i);
+        $("#e-lista tfoot th:nth-child(2)").textContent = rodapeDif();
+        guardarRascunho();
+      };
+      // Enter grava e leva o cursor ao "Contado" do PRÓXIMO produto (pedido do Felipe, 09/12/2026:
+      // o operador digita as quantidades em sequência sem pegar no mouse). No último, volta para a busca.
+      inp.onkeydown = (e) => {
+        if (e.key !== "Enter") return;
+        e.preventDefault();
+        const prox = campos[n + 1];
+        if (prox) { prox.focus(); prox.select(); } else $("#e-busca").focus();   // o foco sair dispara o onchange
+      };
       tr.querySelector(".e-tirar").onclick = () => { ACERTO.itens.delete(id); guardarRascunho(); desenhar(); };
       if (id === foco && !$("#e-bipe").checked) { inp.focus(); inp.select(); }
     });
