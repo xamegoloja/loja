@@ -1,5 +1,5 @@
 // =====================================================================================
-// alteracoes.js — ALTERAÇÕES PELA WEB (fase 4, etapa 1: GRUPOS e PRODUTOS)
+// alteracoes.js — ALTERAÇÕES PELA WEB (fase 4, etapa 1: GRUPOS e PRODUTOS; e a fila de todos os pedidos)
 // -------------------------------------------------------------------------------------
 // O QUE FAZ: com a loja DESLIGADA, o proprietário cadastra/altera grupos e produtos pela web. Nada é gravado
 // direto nos dados: cada alteração vira um PEDIDO na tabela "alteracao" da nuvem, com o valor antigo e o novo
@@ -12,7 +12,8 @@
 //   - Um pedido pendente por produto/grupo: alterar de novo o mesmo produto CORRIGE o pedido que já existe.
 //   - Validações iguais às da ficha do sistema (Pages/Produtos/Editar.cshtml.cs). A loja confere tudo de novo.
 //   - Código do produto novo: dado pela loja ao aplicar (GGG-SSS), como na ficha do sistema.
-//   - Estoque atual não se altera aqui (só por movimento; o acerto de estoque é outra etapa).
+//   - Estoque atual não se altera aqui (só por movimento: acerto de estoque em estoque.js, entrada de nota em compras.js).
+//   - Os outros pedidos têm tela própria: estoque.js (acerto), precos.js (reajuste), compras.js (entrada de nota).
 // =====================================================================================
 "use strict";
 
@@ -417,7 +418,7 @@ async function abaAlteracoes(c) {
   const nomeSit = { PENDENTE: "Pendente", APLICADA: "Aplicada", RECUSADA: "Recusada", CANCELADA: "Cancelada" };
   const linha = (x) => ({ cls: "clicavel", attr: `data-ver="${x.id}"`,
     cel: [`<span class="mono">${x.id}</span>`, DH(new Date(x.criado_em).toLocaleString("sv-SE")), h(x.criado_nome || ""),
-          h(({ GRUPO: "Grupo", PRODUTO: "Produto", ESTOQUE: "Acerto de estoque" }[x.tipo] || x.tipo) + (x.acao === "INCLUIR" ? " novo" : "")), h(x.resumo || ""),
+          h(({ GRUPO: "Grupo", PRODUTO: "Produto", ESTOQUE: "Acerto de estoque", PRECO: "Reajuste de preços", COMPRA: "Entrada de nota" }[x.tipo] || x.tipo) + (x.acao === "INCLUIR" ? " novo" : "")), h(x.resumo || ""),
           selo(nomeSit[x.situacao], cor[x.situacao]),
           h(x.resultado || "") + (x.aplicada_em ? ` <span class="dica">${DH(new Date(x.aplicada_em).toLocaleString("sv-SE"))}</span>` : "")] });
   const cols = [{ t: "Nº" }, { t: "Pedido em" }, { t: "Por" }, { t: "Tipo" }, { t: "O que muda", q: 1 }, { t: "Situação" }, { t: "Resultado na loja", q: 1 }];
@@ -431,7 +432,9 @@ async function abaAlteracoes(c) {
     <div class="painel barra-busca">
       ${PODE ? `<button class="btn btn-primario" id="a-novo-prod">${ico("mais", 18)} Novo produto</button>
                 <button class="btn" id="a-novo-grupo">${ico("mais", 18)} Novo grupo</button>
-                <a class="btn" href="#estoque">${ico("produtos", 18)} Acerto de estoque</a>` : ""}
+                <a class="btn" href="#estoque">${ico("conferencia-estoque", 18)} Acerto de estoque</a>
+                <a class="btn" href="#precos">${ico("reajuste", 18)} Reajuste de preços</a>
+                <a class="btn" href="#compras">${ico("compras", 18)} Entrada de nota</a>` : ""}
       <span class="dica">Clique num pedido para ver campo a campo${PODE ? ", corrigir ou cancelar" : ""}.</span>
     </div>
     ${tabela(cols, pend.map(linha), null, "Pendentes")}
@@ -451,6 +454,8 @@ async function abaAlteracoes(c) {
 // Detalhe do pedido: campo a campo (antes → depois) e botões Corrigir / Cancelar
 async function verPedido(x) {
   if (x.tipo === "ESTOQUE") return verPedidoEstoque(x);
+  if (x.tipo === "PRECO") return verPedidoPreco(x);       // precos.js
+  if (x.tipo === "COMPRA") return verPedidoCompra(x);     // compras.js
   const campos = x.tipo === "GRUPO" ? { grupo_id: { rot: "Código", t: "n", d: 0 }, descricao: { rot: "Descrição", t: "t" }, ativo: { rot: "Situação", t: "b" } } : { ...CAMPO, grupo_id: { rot: "Grupo", t: "n", d: 0 } };
   const linhas = Object.keys(x.dados).map((k) => {
     const c = campos[k] || { rot: k, t: "t" };

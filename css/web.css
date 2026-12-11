@@ -46,3 +46,9 @@
   background: var(--ok-fundo); color: var(--ok); font-weight: 600; box-shadow: 0 4px 16px rgba(0,0,0,.15);
   opacity: 0; transform: translateY(10px); transition: .25s; pointer-events: none; }
 .toast-web.visivel { opacity: 1; transform: none; }
+
+/* ---- entrada de nota pela web (compras.js) ---- */
+/* item da nota ainda sem produto da loja ligado (igual .tabela-entrada do sistema) */
+.tabela tr.sem-produto td { background: var(--alerta-fundo, #fff7e0); }
+.tabela .n-ligar { width: 100%; min-width: 220px; }
+.tabela td input.num { text-align: right; }

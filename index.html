@@ -1,6 +1,7 @@
 <!doctype html>
 <!-- =====================================================================================
-     index.html — SISTEMA WEB DOS PROPRIETÁRIOS (só consulta) — fase 2 do docs/ESTUDO_NUVEM.md
+     index.html — SISTEMA WEB DOS PROPRIETÁRIOS — consulta (fase 2) e, com a loja desligada, pedidos de alteração
+     (fase 4: grupos/produtos, acerto de estoque, reajuste de preços, entrada de nota pelo XML)
      -------------------------------------------------------------------------------------
      Publicado no GitHub Pages (repositório xamegoloja/loja). Lê a CÓPIA dos dados que o servidor da loja
      envia para o Supabase (Servicos/NuvemSincronizacao.cs). Não altera nada.
@@ -53,12 +54,14 @@
       <ul class="menu-lista">
         <li><a class="menu-item" href="#vendas" data-aba="vendas"><i data-ico="vendas"></i><span>Vendas</span></a></li>
         <li><a class="menu-item" href="#caixa" data-aba="caixa"><i data-ico="caixa"></i><span>Sessões de caixa</span></a></li>
+        <li><a class="menu-item" href="#compras" data-aba="compras"><i data-ico="compras"></i><span>Entrada de nota (XML)</span></a></li>
       </ul>
       <div class="menu-grupo-titulo">Cadastros</div>
       <ul class="menu-lista">
         <li><a class="menu-item" href="#produtos" data-aba="produtos"><i data-ico="produtos"></i><span>Produtos</span></a></li>
         <li><a class="menu-item" href="#grupos" data-aba="grupos"><i data-ico="grupos-produtos"></i><span>Grupos de produtos</span></a></li>
         <li><a class="menu-item" href="#estoque" data-aba="estoque"><i data-ico="conferencia-estoque"></i><span>Acerto de estoque</span></a></li>
+        <li><a class="menu-item" href="#precos" data-aba="precos"><i data-ico="reajuste"></i><span>Reajuste de preços</span></a></li>
       </ul>
       <div class="menu-grupo-titulo">Web</div>
       <ul class="menu-lista">
@@ -117,5 +120,7 @@
 <script src="app.js"></script>
 <script src="alteracoes.js"></script>
 <script src="estoque.js"></script>
+<script src="precos.js"></script>
+<script src="compras.js"></script>
 </body>
 </html>

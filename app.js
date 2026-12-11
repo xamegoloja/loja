@@ -47,6 +47,8 @@ const ICONES = {
   "editar": "<path d='M4 20h4L19 9l-4-4L4 16z'/><path d='m13.5 6.5 4 4'/>",
   "conferencia-estoque": "<rect x='6' y='3' width='12' height='18' rx='2'/><path d='M9 10l2 2 4-4M9 16h6'/>",
   "bloqueio": "<circle cx='12' cy='12' r='8.5'/><path d='M6 6l12 12'/>",
+  "reajuste": "<path d='M18.5 5.5 5.5 18.5'/><circle cx='7.5' cy='7.5' r='2.5'/><circle cx='16.5' cy='16.5' r='2.5'/>",
+  "compras": "<path d='M12 3v10'/><path d='m8 9 4 4 4-4'/><path d='M4 14v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4'/>",
 };
 const ico = (nome, tam = 20) =>
   `<svg class='ico' width='${tam}' height='${tam}' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'>${ICONES[nome] || ""}</svg>`;
