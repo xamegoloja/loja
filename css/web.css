@@ -52,3 +52,22 @@
 .tabela tr.sem-produto td { background: var(--alerta-fundo, #fff7e0); }
 .tabela .n-ligar { width: 100%; min-width: 220px; }
 .tabela td input.num { text-align: right; }
+
+/* ---- relatórios (relatorios.js) ---- */
+.rel-catalogo { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 16px; align-items: start; }
+.rel-item { display: flex; flex-direction: column; gap: 2px; width: 100%; padding: 10px 12px; margin: 0 0 6px; border: 1px solid var(--borda);
+  border-radius: var(--raio); background: none; color: var(--texto); font: inherit; text-align: left; cursor: pointer; }
+.rel-item:hover { background: var(--hover); border-color: var(--destaque); }
+.rel-acoes { display: flex; gap: 8px; flex-wrap: wrap; }
+/* mapa de calor (dia da semana x hora): a cor de fundo cresce com o valor */
+.rel-calor { display: block; padding: 4px 6px; border-radius: 4px; background: color-mix(in srgb, var(--destaque) var(--calor), transparent); }
+.rel-calor small { display: block; font-size: 11px; color: var(--texto-2); }
+.rel-impresso-cab { display: none; }
+@media print {
+  .menu, .topo, .rel-acoes, .rel-filtros, .cabecalho .sub { display: none !important; }
+  .rel-impresso-cab { display: block; margin: 0 0 8px; font-size: 12px; }
+  .conteudo, .pagina, #conteudo { margin: 0 !important; padding: 0 !important; }
+  .tabela-rolagem { overflow: visible !important; max-height: none !important; }
+  .painel { break-inside: avoid; box-shadow: none !important; }
+  .rel-calor { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+}

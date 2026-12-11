@@ -86,10 +86,27 @@ const selo = (texto, cor) => `<span class="selo selo-${cor}">${h(texto)}</span>`
 
 // ------------------------------------------------------------------ leitura da nuvem
 // Busca TODAS as linhas (a API devolve no máximo 1000 por vez). "montar" cria a consulta de novo a cada página.
+// ORDEM FIXA (11/12/2026): página a página sem ordem, o banco pode devolver linhas repetidas e pular outras
+// (aconteceu no relatório de produtos: faltaram itens). Por isso toda consulta ganha, no fim da ordem, a chave
+// da tabela (CHAVES abaixo) — a ordem pedida pela tela continua valendo, a chave só desempata.
+const CHAVES = {
+  loja_status: "id", proprietario: "user_id", grupo_produto: "grupo_id", produto: "produto_id", funcionario: "funcionario_id",
+  forma_pagamento: "forma_id", terminal: "terminal_id", fornecedor: "fornecedor_id", venda: "venda_id", venda_item: "venda_item_id",
+  venda_pagamento: "venda_pagamento_id", movimento_estoque: "movimento_id", resumo_venda_dia: "data", resumo_venda_forma: "data,forma_id",
+  resumo_venda_vendedor: "data,vendedor_id", resumo_venda_grupo: "data,grupo_id", caixa_sessao: "sessao_id",
+  caixa_movimento: "sessao_id,operacao,natureza,forma_id", caixa_fechamento: "sessao_id,forma_id", resumo_caixa_dia: "data,operacao,natureza,forma_id",
+  receber_cliente: "cliente_id", recebimento: "recebimento_id", compra: "compra_id", compra_item: "compra_item_id", conta_pagar: "conta_id",
+  alteracao: "id", produto_fornecedor: "produto_id,fornecedor_id", categoria_pagar: "categoria_pagar_id", parametro: "chave", receber_vencimento: "mes",
+};
+function comChave(q) {
+  const tabela = q.url?.pathname?.split("/").pop();
+  for (const col of (CHAVES[tabela] || "").split(",").filter(Boolean)) q = q.order(col);
+  return q;
+}
 async function todas(montar) {
   let saida = [];
   for (let i = 0; ; i += 1000) {
-    const { data, error } = await montar().range(i, i + 999);
+    const { data, error } = await comChave(montar()).range(i, i + 999);
     if (error) throw error;
     saida = saida.concat(data);
     if (data.length < 1000) return saida;

@@ -1,7 +1,8 @@
 <!doctype html>
 <!-- =====================================================================================
      index.html — SISTEMA WEB DOS PROPRIETÁRIOS — consulta (fase 2) e, com a loja desligada, pedidos de alteração
-     (fase 4: grupos/produtos, acerto de estoque, reajuste de preços, entrada de nota pelo XML)
+     (fase 4: grupos/produtos, acerto de estoque, reajuste de preços, entrada de nota pelo XML) e relatórios gerais
+     (relatorios.js: vendas, comissão, contas a receber/pagar, caixa, compras e estoque — 11/12/2026)
      -------------------------------------------------------------------------------------
      Publicado no GitHub Pages (repositório xamegoloja/loja). Lê a CÓPIA dos dados que o servidor da loja
      envia para o Supabase (Servicos/NuvemSincronizacao.cs). Não altera nada.
@@ -67,6 +68,10 @@
       <ul class="menu-lista">
         <li><a class="menu-item" href="#alteracoes" data-aba="alteracoes"><i data-ico="movimento"></i><span>Alterações para a loja</span><span class="menu-contador" id="qtd-pendentes" hidden></span></a></li>
       </ul>
+      <div class="menu-grupo-titulo">Relatórios</div>
+      <ul class="menu-lista">
+        <li><a class="menu-item" href="#relatorios" data-aba="relatorios"><i data-ico="relatorios"></i><span>Relatórios</span></a></li>
+      </ul>
       <div class="menu-grupo-titulo">Financeiro</div>
       <ul class="menu-lista">
         <li><a class="menu-item" href="#receber" data-aba="receber"><i data-ico="contas-receber"></i><span>Contas a receber</span></a></li>
@@ -122,5 +127,6 @@
 <script src="estoque.js"></script>
 <script src="precos.js"></script>
 <script src="compras.js"></script>
+<script src="relatorios.js"></script>
 </body>
 </html>
