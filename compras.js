@@ -13,12 +13,12 @@
 // REGRAS (iguais às do sistema — wwwroot/js/entrada.js e Data/CompraRepository.cs):
 //   - Custo unitário = (valor dos produtos − desconto + frete + outras + IPI + ICMS-ST) ÷ quantidade na unidade da loja.
 //   - Margem inicial = a do cadastro (ou a que o preço atual dá sobre o custo antigo; sem nada, 100%); preço novo =
-//     custo × (1 + margem). Só os itens com "Atualizar" marcado mudam o preço de venda do produto.
+//     custo × (1 + margem). Só os itens com "Mudar preço" marcado mudam o preço de venda do produto.
 //   - A soma das parcelas tem que fechar com o total da nota (ou desmarcar "Gerar contas a pagar").
 //   - Nota já lançada (mesma chave) não entra de novo; nota já num pedido pendente também não (corrija aquele).
 //   - Fornecedor novo é cadastrado pela loja ao aplicar (se a loja já tiver o CNPJ, usa o de lá).
 //   - Se o preço de venda de um item marcado mudou na loja depois que a web leu, a loja RECUSA o pedido inteiro.
-//     Por isso "Atualizar" fica travado no produto que já está em outro pedido pendente que mexe no preço
+//     Por isso "Mudar preço" fica travado no produto que já está em outro pedido pendente que mexe no preço
 //     (reajuste ou alteração do produto): o reajuste/alteração seria aplicado antes e a nota seria recusada.
 //   - A nota em andamento fica guardada neste navegador (rascunho) até enviar ou descartar.
 // NOTA DIGITADA (sem XML — Felipe, 11/12/2026: "tem casos que a nota é só impressa"): o proprietário escolhe o
@@ -325,7 +325,7 @@ async function telaNota(c, sub) {
     if (n.manual) return desenharItensManual();
     $("#n-itens").innerHTML = tabela(
       [{ t: "#" }, { t: "Item na nota", q: 1 }, { t: "Produto da loja", q: 1 }, { t: "Qtd. loja", n: 1 }, { t: "Custo un.", n: 1 },
-       { t: "Preço atual", n: 1 }, { t: "Margem %", n: 1 }, { t: "Preço novo", n: 1 }, { t: "Atualizar" }],
+       { t: "Preço atual", n: 1 }, { t: "Margem %", n: 1 }, { t: "Preço novo", n: 1 }, { t: "Mudar preço" }],
       n.itens.map((it, k) => {
         const p = it.produto, cu = custoItem(it);
         const extras = [it.ipi ? "IPI " + R(it.ipi) : "", it.icms_st ? "ST " + R(it.icms_st) : "", it.desconto ? "desc. " + R(it.desconto) : "",
@@ -343,16 +343,16 @@ async function telaNota(c, sub) {
           p ? `<input class="num n-margem" inputmode="decimal" style="width:70px" value="${it.margem == null ? "" : fmtNum(it.margem, 2)}">` : "",
           p ? `<input class="num n-preco" inputmode="decimal" style="width:90px" value="${it.preco_novo == null ? "" : fmtNum(it.preco_novo, 2)}">` : "",
           !p ? "" : ocupado.has(p.produto_id) ? `<span title="O preço deste produto já está no pedido pendente nº ${ocupado.get(p.produto_id)}">${ico("bloqueio", 16)} nº ${ocupado.get(p.produto_id)}</span>`
-            : `<input type="checkbox" class="n-atu" ${it.atualizar ? "checked" : ""} aria-label="Atualizar o preço de venda">`] };
+            : `<input type="checkbox" class="n-atu" ${it.atualizar ? "checked" : ""} aria-label="Mudar o preço de venda">`] };
       }),
       [`${n.itens.length} item(ns)`, semLigar() ? `<span class="negativo">${semLigar()} sem produto da loja</span>` : "todos ligados", "", "", "", "", "", "", ""],
-      `Itens da nota <span class="dica">marque "Atualizar" para gravar o preço novo no produto</span>`);
+      `Itens da nota <span class="dica">marque "Mudar preço" para gravar o preço novo no produto</span>`);
     const linhas = $("#n-itens").querySelectorAll("tr[data-n]");
     linhas.forEach((tr) => {
       const it = n.itens[Number(tr.dataset.n)];
       const q = (s) => tr.querySelector(s);
       q(".n-qtd").onchange = (e) => { it.quantidade = lerNumero(e.target.value) || 0; if (!it.atualizar) sugerirItem(it); else it.margem = custoItem(it) > 0 ? r2n((it.preco_novo / custoItem(it) - 1) * 100) : null; mudou(); };
-      const livre = it.produto && !ocupado.has(it.produto.produto_id);   // pode marcar "Atualizar"
+      const livre = it.produto && !ocupado.has(it.produto.produto_id);   // pode marcar "Mudar preço"
       if (q(".n-margem")) q(".n-margem").onchange = (e) => { it.margem = lerNumero(e.target.value) ?? 0; it.preco_novo = r2n(custoItem(it) * (1 + it.margem / 100)); it.atualizar = livre; mudou(); };
       if (q(".n-preco")) q(".n-preco").onchange = (e) => { it.preco_novo = lerNumero(e.target.value); const cu = custoItem(it); it.margem = cu > 0 && it.preco_novo ? r2n((it.preco_novo / cu - 1) * 100) : null; it.atualizar = livre; mudou(); };
       if (q(".n-atu")) q(".n-atu").onchange = (e) => { it.atualizar = e.target.checked; guardarNota(); };
@@ -366,7 +366,7 @@ async function telaNota(c, sub) {
   function desenharItensManual() {
     $("#n-itens").innerHTML = !n.itens.length ? `<p class="dica" style="margin:12px 0">Nenhum produto ainda: use "Adicionar produto" acima.</p>` : tabela(
       [{ t: "#" }, { t: "Produto da loja", q: 1 }, { t: "Qtd.", n: 1 }, { t: "Valor unit. nota", n: 1 }, { t: "Custo un.", n: 1 },
-       { t: "Margem %", n: 1 }, { t: "Preço novo", n: 1 }, { t: "Atualizar" }, { t: "" }],
+       { t: "Margem %", n: 1 }, { t: "Preço novo", n: 1 }, { t: "Mudar preço" }, { t: "" }],
       n.itens.map((it, k) => {
         const p = it.produto, cu = custoItem(it);
         return { attr: `data-n="${k}"`, cel: [
@@ -379,11 +379,11 @@ async function telaNota(c, sub) {
           `<input class="num n-margem" inputmode="decimal" style="width:65px" value="${it.margem == null ? "" : fmtNum(it.margem, 2)}">`,
           `<input class="num n-preco" inputmode="decimal" style="width:85px" value="${it.preco_novo == null ? "" : fmtNum(it.preco_novo, 2)}"><div class="dica">atual ${R(p.preco_venda)}</div>`,
           ocupado.has(p.produto_id) ? `<span title="O preço deste produto já está no pedido pendente nº ${ocupado.get(p.produto_id)}">${ico("bloqueio", 16)} nº ${ocupado.get(p.produto_id)}</span>`
-            : `<input type="checkbox" class="n-atu" ${it.atualizar ? "checked" : ""} aria-label="Atualizar o preço de venda">`,
+            : `<input type="checkbox" class="n-atu" ${it.atualizar ? "checked" : ""} aria-label="Mudar o preço de venda">`,
           `<button class="btn btn-pequeno n-tirar" title="Tirar o item">${ico("lixeira", 16)}</button>`] };
       }),
       [`${n.itens.length} item(ns)`, "", "", R(n.itens.reduce((t, i) => t + i.valor_produtos, 0)), "", "", "", "", ""],
-      `Itens da nota <span class="dica">desconto, frete, IPI e ST do total são rateados entre os itens (custo) · marque "Atualizar" para gravar o preço novo</span>`);
+      `Itens da nota <span class="dica">desconto, frete, IPI e ST do total são rateados entre os itens (custo) · marque "Mudar preço" para gravar o preço novo</span>`);
     $("#n-itens").querySelectorAll("tr[data-n]").forEach((tr) => {
       const it = n.itens[Number(tr.dataset.n)], q = (x) => tr.querySelector(x);
       const livre = !ocupado.has(it.produto.produto_id);
@@ -571,7 +571,7 @@ async function telaNota(c, sub) {
     const sem = semLigar();
     if (sem) { erro(`Ligue os ${sem} item(ns) sem produto da loja.`); return; }
     if (n.itens.some((i) => !(i.quantidade > 0))) { erro("Há item com quantidade zero."); return; }
-    if (n.itens.some((i) => i.atualizar && !(i.preco_novo > 0))) { erro("Informe o preço novo nos itens marcados para atualizar."); return; }
+    if (n.itens.some((i) => i.atualizar && !(i.preco_novo > 0))) { erro("Informe o preço novo nos itens marcados para mudar o preço."); return; }
     if (!n.entrada) { erro("Informe a data de entrada."); return; }
     const total = totalNota();
     if (!(total > 0)) { erro("O total da nota ficou zero."); return; }

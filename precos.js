@@ -99,7 +99,7 @@ function calcularPreco(p, r) {
 }
 
 // Produtos que já estão em algum pedido pendente que mexe em preço: reajuste, alteração do produto ou entrada de
-// nota (muda o preço de compra/custo). Usado pelo reajuste (não entram) e pela nota ("Atualizar" travado).
+// nota (muda o preço de compra/custo). Usado pelo reajuste (não entram) e pela nota ("Mudar preço" travado).
 // exceto = nº do pedido que está sendo corrigido (não conta).
 async function produtosOcupados(exceto = null) {
   const pend = await todas(() => sb.from("alteracao").select("id,tipo,acao,chave,dados").eq("situacao", "PENDENTE").in("tipo", ["PRECO", "PRODUTO", "COMPRA"]));
