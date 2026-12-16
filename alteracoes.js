@@ -292,7 +292,11 @@ async function validarProduto(v, p, grupo, novo, pend) {
       // já está em outro produto (na cópia da loja) ou em outro pedido pendente?
       let q = sb.from("produto").select("codigo").eq("codigo_barras", b).limit(1);
       if (p) q = q.neq("produto_id", p.produto_id);
-      const [outro] = await uma(q);
+      let [outro] = await uma(q);
+      if (!outro) {                       // também pode ser um dos outros códigos (cores) de outro produto
+        const [cor] = await uma(sb.from("produto_codigo_barras").select("produto_id").eq("codigo_barras", b).neq("produto_id", p?.produto_id ?? 0).limit(1));
+        if (cor) [outro] = await uma(sb.from("produto").select("codigo").eq("produto_id", cor.produto_id));
+      }
       if (outro) e.codigo_barras = `Este código de barras já está no produto ${outro.codigo}.`;
       else {
         let qp = sb.from("alteracao").select("id").eq("tipo", "PRODUTO").eq("situacao", "PENDENTE").eq("dados->>codigo_barras", b).limit(1);

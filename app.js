@@ -96,7 +96,8 @@ const CHAVES = {
   resumo_venda_vendedor: "data,vendedor_id", resumo_venda_grupo: "data,grupo_id", caixa_sessao: "sessao_id",
   caixa_movimento: "sessao_id,operacao,natureza,forma_id", caixa_fechamento: "sessao_id,forma_id", resumo_caixa_dia: "data,operacao,natureza,forma_id",
   receber_cliente: "cliente_id", recebimento: "recebimento_id", compra: "compra_id", compra_item: "compra_item_id", conta_pagar: "conta_id",
-  alteracao: "id", produto_fornecedor: "produto_id,fornecedor_id", categoria_pagar: "categoria_pagar_id", parametro: "chave", receber_vencimento: "mes",
+  alteracao: "id", produto_fornecedor: "produto_id,fornecedor_id", produto_codigo_barras: "codigo_barras",
+  produto_fornecedor_codigo: "fornecedor_id,codigo_no_fornecedor", categoria_pagar: "categoria_pagar_id", parametro: "chave", receber_vencimento: "mes",
 };
 function comChave(q) {
   const tabela = q.url?.pathname?.split("/").pop();
@@ -116,6 +117,14 @@ async function uma(consulta) {
   const { data, error } = await consulta;
   if (error) throw error;
   return data;
+}
+
+// Busca de produto por código de barras: o principal (produto.codigo_barras) ou um dos outros, as CORES do mesmo produto
+// (produto_codigo_barras — nuvem/supabase/06_varios_codigos_web.sql). Devolve o filtro para usar em q.or(...).
+// Usada em toda busca da página: app.js, estoque.js, precos.js e compras.js. "cod" só pode ter números.
+async function filtroBarras(cod) {
+  const x = await uma(sb.from("produto_codigo_barras").select("produto_id").eq("codigo_barras", cod));
+  return `codigo_barras.eq.${cod}` + (x.length ? `,produto_id.in.(${x.map((i) => i.produto_id).join(",")})` : "");
 }
 
 // Cadastros pequenos (nomes de formas, funcionários, grupos, caixas, fornecedores): lidos uma vez.
@@ -498,7 +507,7 @@ async function buscarProdutos() {
   let q = sb.from("produto").select("*");
   const cod = t.replace(/\s/g, "");
   if (/^\d{3}-?\d{3,4}$/.test(cod)) q = q.eq("codigo", cod.includes("-") ? cod : cod.slice(0, 3) + "-" + cod.slice(3));
-  else if (/^\d{8,14}$/.test(cod)) q = q.eq("codigo_barras", cod);
+  else if (/^\d{8,14}$/.test(cod)) q = q.or(await filtroBarras(cod));
   else for (const palavra of t.split(/\s+/)) q = q.ilike("descricao", `%${palavra}%`);
   if ($("#p-ativos").checked) q = q.eq("ativo", true);
   const n = novoPedido("produtos");
@@ -525,17 +534,19 @@ async function buscarProdutos() {
 
 async function verProduto(id) {
   const [p] = await uma(sb.from("produto").select("*").eq("produto_id", id));
-  const [movs, vendas, pend] = await Promise.all([
+  const [movs, vendas, pend, cores] = await Promise.all([
     todas(() => sb.from("movimento_estoque").select("*").eq("produto_id", id).order("data_hora", { ascending: false })),
     todas(() => sb.from("venda_item").select("quantidade,total").eq("produto_id", id)),
     pendenteDe("PRODUTO", id),
+    uma(sb.from("produto_codigo_barras").select("codigo_barras,descricao").eq("produto_id", id).order("codigo_barras")),   // outras cores
   ]);
   const est = Number(p.estoque_atual);
   abrir(`${p.codigo} — ${p.descricao}`, `
     ${pend ? `<div class="nota">Alteração pedida pela web (nº ${pend.id}), ainda não aplicada na loja: ${h(listaMudancas(pend.dados, pend.anterior, 99))}.</div>` : ""}
     ${PODE ? `<div class="dialogo-acoes" style="margin:0 0 12px"><button class="btn btn-primario" id="prod-alterar">${ico("editar", 18)} ${pend ? "Corrigir a alteração" : "Alterar este produto"}</button></div>` : ""}
     <div class="sub" style="margin:0 0 12px">Grupo ${h(nomeGrupo(p.grupo_id))}${p.marca ? " · " + h(p.marca) : ""}${p.referencia ? " · ref. " + h(p.referencia) : ""}
-      · barras ${h(p.codigo_barras || "—")} · NCM ${h(p.ncm || "—")} ${p.ativo ? "" : selo("Inativo", "cinza")}</div>
+      · barras ${h(p.codigo_barras || "—")} · NCM ${h(p.ncm || "—")} ${p.ativo ? "" : selo("Inativo", "cinza")}
+      ${cores.length ? `<br>outros códigos de barras (cores): ${cores.map((c) => h(c.codigo_barras) + (c.descricao ? ` (${h(c.descricao)})` : "")).join(" · ")}` : ""}</div>
     ${indicadores(
       indicador("vendas", "azul", "Preço (a prazo)", R(precoAtual(p)), p.preco_promocao ? `promoção ${R(p.preco_promocao)} de ${D(p.promocao_inicio)} a ${D(p.promocao_fim)}` : ""),
       indicador("recebimento", "verde", "À vista", R(precoVista(p))),

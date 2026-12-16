@@ -181,7 +181,7 @@ async function abaPrecos(c) {
     if (t) {
       const cod = t.replace(/\s/g, "");
       if (/^\d{1,3}-\d{1,4}$/.test(cod)) { const [gg, ss] = cod.split("-"); q = q.eq("grupo_id", Number(gg)).eq("sequencia", Number(ss)); }
-      else if (/^\d{8,14}$/.test(cod)) q = q.eq("codigo_barras", cod);
+      else if (/^\d{8,14}$/.test(cod)) q = q.or(await filtroBarras(cod));
       else { const e = t.replace(/[,()]/g, " "); q = q.or(`descricao.ilike.%${e}%,marca.ilike.%${e}%,referencia.ilike.${e}%`); }
     }
     $("#r-lista").innerHTML = `<div class="carregando">Buscando…</div>`;

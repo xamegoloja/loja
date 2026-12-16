@@ -21,6 +21,11 @@
 //     Por isso "Mudar preço" fica travado no produto que já está em outro pedido pendente que mexe no preço
 //     (reajuste ou alteração do produto): o reajuste/alteração seria aplicado antes e a nota seria recusada.
 //   - A nota em andamento fica guardada neste navegador (rascunho) até enviar ou descartar.
+// CORES (Felipe, 15 e 16/12/2026): toalha igual que só muda a cor é UM produto, com um código de barras por cor. Ao ligar
+//   um item, a página acha as outras cores na nota e pergunta se liga ao mesmo produto (parecidos/ligarCores). O preço novo
+//   é um só para todas. Quando a loja lança, grava o código de barras e o código do fornecedor de cada cor no produto.
+// CONFERÊNCIA NOTA x SISTEMA (Felipe, 16/12/2026): na nota por XML, "Conferir e enviar" abre um quadro com cada item da nota ao lado
+//   do cadastro; só envia com todos os itens marcados. Mesmas regras e avisos da loja (wwwroot/js/entrada.js, "conferência").
 // NOTA DIGITADA (sem XML — Felipe, 11/12/2026: "tem casos que a nota é só impressa"): o proprietário escolhe o
 //   fornecedor (já cadastrado), digita número/série/emissão, adiciona os produtos (código, barras ou descrição) com a
 //   quantidade e o valor unitário da nota, e informa desconto, frete, outras despesas, IPI e ICMS-ST do total da nota;
@@ -101,6 +106,93 @@ function sugerirItem(it) {
   it.preco_novo = r2n(custoItem(it) * (1 + it.margem / 100));
 }
 
+// ------------------------------------------------------------------ cores do mesmo produto (igual entrada.js do sistema)
+// Outros itens da nota SEM produto que parecem a mesma peça em outra cor: mesmo NCM, mesmo valor unitário, mesmas medidas
+// (70X130) e mesmo começo da descrição. Nunca liga sozinho: a página pergunta.
+const medidas = (s) => (String(s).toUpperCase().match(/\d+(?:[.,]\d+)?(?:\s*X\s*\d+(?:[.,]\d+)?)+/g) || []).map((x) => x.replace(/\s/g, "")).join(" ");
+const comeco = (s) => String(s).toUpperCase().trim().split(/\s+/).slice(0, 4).join(" ");
+const unitNota = (it) => it.valor_produtos / (it.quantidade_nota || 1);
+function parecidos(it) {
+  if (!it.descricao_nota) return [];
+  return NOTA.itens.filter((o) => o !== it && !o.produto && o.descricao_nota && (o.ncm || "") === (it.ncm || "")
+    && Math.abs(unitNota(o) - unitNota(it)) < 0.005
+    && medidas(o.descricao_nota) === medidas(it.descricao_nota) && comeco(o.descricao_nota) === comeco(it.descricao_nota));
+}
+// O mesmo produto em mais de uma linha (cores): o preço de venda é um só. Copia o preço novo e o "Mudar preço" deste item.
+function igualarPreco(it) {
+  if (!it.produto) return;
+  for (const o of NOTA.itens) {
+    if (o === it || o.produto?.produto_id !== it.produto.produto_id) continue;
+    const c = custoItem(o);
+    o.atualizar = it.atualizar; o.preco_novo = it.preco_novo;
+    o.margem = c > 0 && it.preco_novo != null ? r2n((it.preco_novo / c - 1) * 100) : it.margem;
+  }
+}
+
+// ------------------------------------------------------------------ conferência nota x sistema (igual CompraRepository.ConferirAsync)
+// Só lê a nuvem. Para cada item da nota (na mesma ordem): como está o produto ligado, de quem é o código de barras
+// (JA = deste produto, NOVO = será gravado nele, OUTRO = de outro produto, INVALIDO = dígito errado, SEM = não tem)
+// e a que produto o código do fornecedor estava ligado.
+async function conferirNota(n) {
+  const ids = [...new Set(n.itens.map((i) => i.produto.produto_id))];
+  const eans = [...new Set(n.itens.map((i) => i.ean).filter(Boolean))];
+  const cods = [...new Set(n.itens.map((i) => i.codigo_fornecedor).filter(Boolean))];
+  const nada = Promise.resolve([]);
+  const [prods, principais, extras, extrasDos, codNovo, codAntigo] = await Promise.all([
+    todas(() => sb.from("produto").select(SEL_PROD + ",ncm").in("produto_id", ids)),
+    eans.length ? todas(() => sb.from("produto").select("produto_id,codigo_barras").in("codigo_barras", eans)) : nada,
+    eans.length ? todas(() => sb.from("produto_codigo_barras").select("produto_id,codigo_barras").in("codigo_barras", eans)) : nada,
+    todas(() => sb.from("produto_codigo_barras").select("produto_id,codigo_barras").in("produto_id", ids)),
+    n.fornecedor_id && cods.length ? todas(() => sb.from("produto_fornecedor_codigo").select("produto_id,codigo_no_fornecedor").eq("fornecedor_id", n.fornecedor_id).in("codigo_no_fornecedor", cods)) : nada,
+    n.fornecedor_id && cods.length ? todas(() => sb.from("produto_fornecedor").select("produto_id,codigo_no_fornecedor").eq("fornecedor_id", n.fornecedor_id).in("codigo_no_fornecedor", cods)) : nada,
+  ]);
+  const por = Object.fromEntries(prods.map((p) => [p.produto_id, p]));
+  // dono de um código: se o próprio produto do item está entre os donos, vale ele
+  const dono = (lista, campo, valor, id) => {
+    const l = lista.filter((x) => x[campo] === valor).map((x) => x.produto_id);
+    return l.includes(id) ? id : l[0] ?? null;
+  };
+  const saida = n.itens.map((i) => {
+    const id = i.produto.produto_id, p = por[id];
+    if (!p) throw new Error(`Produto ${i.produto.codigo} não encontrado.`);
+    const db = i.ean ? dono([...principais, ...extras], "codigo_barras", i.ean, id) : null;
+    const df = i.codigo_fornecedor ? dono(codNovo, "codigo_no_fornecedor", i.codigo_fornecedor, id) ?? dono(codAntigo, "codigo_no_fornecedor", i.codigo_fornecedor, id) : null;
+    return { p, barras: (p.codigo_barras ? 1 : 0) + extrasDos.filter((x) => x.produto_id === id).length,
+             situacao: !i.ean ? "SEM" : db ? (db === id ? "JA" : "OUTRO") : gtinValido(i.ean) ? "NOVO" : "INVALIDO",
+             donoBarras: db && db !== id ? db : null, donoCodigo: df && df !== id ? df : null };
+  });
+  // nome dos outros produtos que apareceram nos avisos
+  const outros = [...new Set(saida.flatMap((s) => [s.donoBarras, s.donoCodigo]).filter(Boolean))];
+  const nome = outros.length ? Object.fromEntries((await todas(() => sb.from("produto").select("produto_id,codigo,descricao").in("produto_id", outros))).map((p) => [p.produto_id, `${p.codigo} ${p.descricao}`])) : {};
+  for (const s of saida) { s.barrasDe = nome[s.donoBarras] || null; s.codigoDe = nome[s.donoCodigo] || null; }
+  return saida;
+}
+const VARIACAO_CUSTO = 20;                          // % de mudança no custo que vira aviso (igual à loja)
+const UNIDADE_SOLTA = ["UN", "UND", "UNI", "UNID", "PC", "PÇ", "PCA", "PEC", "PECA", "PEÇA"];   // 1 na nota = 1 na loja
+// as duas descrições têm alguma palavra em comum (4 letras ou mais, sem acento)?
+const palavras = (t) => new Set(String(t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase().match(/[A-Z]{4,}/g) || []);
+const palavrasIguais = (a, b) => { const x = palavras(a), y = palavras(b); return !x.size || !y.size || [...y].some((w) => x.has(w)); };
+// Avisos de um item (s = resposta de conferirNota para ele). Não impedem o envio: quem confere olha e marca.
+function avisosDe(it, s) {
+  const a = [], c = custoItem(it), un = String(it.unidade || "").toUpperCase(), id = it.produto.produto_id;
+  if (!s.p.ativo) a.push("Produto inativo no sistema.");
+  if (!palavrasIguais(it.descricao_nota, s.p.descricao)) a.push("A descrição da nota não lembra a do produto. Confira se é a mesma peça.");
+  if (s.codigoDe) a.push(`Este código do fornecedor estava ligado a ${s.codigoDe}. Passará para este produto.`);
+  if (s.situacao === "OUTRO") a.push(`O código de barras já é de ${s.barrasDe}. Confira se o produto está certo.`);
+  if (s.situacao === "INVALIDO") a.push("Código de barras com dígito errado: não será gravado.");
+  if (it.ean && NOTA.itens.some((o) => o !== it && o.ean === it.ean && o.produto.produto_id !== id)) a.push("O mesmo código de barras está em outro item da nota, ligado a outro produto.");
+  if (it.ncm && s.p.ncm && it.ncm !== s.p.ncm) a.push(`NCM diferente: nota ${it.ncm}, sistema ${s.p.ncm}.`);
+  if (un && !UNIDADE_SOLTA.includes(un) && it.quantidade === it.quantidade_nota) a.push(`A nota está em ${un}. Confira quantas peças entram na loja.`);
+  if (NOTA.itens.some((o) => o.produto.produto_id === id && Math.abs(custoItem(o) - c) > 0.01)) a.push("Itens do mesmo produto com custos diferentes. Confira se são a mesma peça.");
+  if (s.p.preco_compra > 0 && c > 0) {
+    const v = (c / s.p.preco_compra - 1) * 100;
+    if (Math.abs(v) > VARIACAO_CUSTO) a.push(`Custo ${v > 0 ? "subiu" : "caiu"} ${N(Math.abs(v))}%: era ${R(s.p.preco_compra)}.`);
+  }
+  const venda = it.atualizar ? it.preco_novo : s.p.preco_venda;
+  if (venda <= c) a.push(`Preço de venda (${R(venda)}) não passa do custo.`);
+  return a;
+}
+
 // Nota digitada: rateia desconto/frete/outras/IPI/ST do total da nota entre os itens, pelo valor de cada item
 // (o último leva os centavos). Também recalcula o valor dos produtos = quantidade × valor unitário.
 const DESPESAS = [["desconto", "(-) Desconto"], ["frete", "(+) Frete"], ["outras", "(+) Outras despesas"], ["ipi", "(+) IPI"], ["icms_st", "(+) ICMS-ST"]];
@@ -158,15 +250,19 @@ async function montarNota(nfe) {
   const forns = await todas(() => sb.from("fornecedor").select("fornecedor_id,nome,nome_fantasia,cnpj,ativo"));
   const forn = forns.filter((f) => digitos(f.cnpj) === cnpj && cnpj).sort((a, b) => b.ativo - a.ativo || a.fornecedor_id - b.fornecedor_id)[0];
 
-  // ligação: 1º código na nota deste fornecedor (entradas anteriores), 2º código de barras
+  // ligação: 1º código na nota deste fornecedor (entradas anteriores: a tabela que guarda o código de cada cor e, na falta,
+  // a antiga, com um código por produto), 2º código de barras (o principal ou o de outra cor)
   const porCodigo = new Map(), porEan = new Map();
   if (forn) {
     const codigos = [...new Set(nfe.itens.map((i) => i.codigo_fornecedor).filter(Boolean))];
-    if (codigos.length) for (const x of await uma(sb.from("produto_fornecedor").select("produto_id,codigo_no_fornecedor").eq("fornecedor_id", forn.fornecedor_id).in("codigo_no_fornecedor", codigos)))
-      porCodigo.set(x.codigo_no_fornecedor, x.produto_id);
+    if (codigos.length) for (const tab of ["produto_fornecedor", "produto_fornecedor_codigo"])      // a 2ª vale mais: escreve por cima
+      for (const x of await uma(sb.from(tab).select("produto_id,codigo_no_fornecedor").eq("fornecedor_id", forn.fornecedor_id).in("codigo_no_fornecedor", codigos)))
+        porCodigo.set(x.codigo_no_fornecedor, x.produto_id);
   }
   const eans = [...new Set(nfe.itens.map((i) => i.ean).filter(Boolean))];
   if (eans.length) for (const x of await uma(sb.from("produto").select("produto_id,codigo_barras,ativo").in("codigo_barras", eans).order("ativo", { ascending: false })))
+    if (!porEan.has(x.codigo_barras)) porEan.set(x.codigo_barras, x.produto_id);
+  if (eans.length) for (const x of await uma(sb.from("produto_codigo_barras").select("produto_id,codigo_barras").in("codigo_barras", eans)))
     if (!porEan.has(x.codigo_barras)) porEan.set(x.codigo_barras, x.produto_id);
   const ids = new Set();
   for (const i of nfe.itens) { const id = porCodigo.get(i.codigo_fornecedor) ?? porEan.get(i.ean); if (id) ids.add(id); }
@@ -314,8 +410,23 @@ async function telaNota(c, sub) {
     <div class="rodape-form">
       ${n.pedido ? `<button class="btn" id="n-cancelar-pedido">${ico("lixeira", 18)} Cancelar o pedido</button>` : ""}
       <button class="btn" id="n-descartar">${n.pedido ? "Sair da correção" : "Descartar esta nota"}</button>
-      <button class="btn btn-primario" id="n-enviar">${n.pedido ? "Salvar correção" : "Enviar para a loja"}</button>
-    </div>`;
+      <button class="btn btn-primario" id="n-enviar">${n.manual ? (n.pedido ? "Salvar correção" : "Enviar para a loja") : "Conferir e enviar"}</button>
+    </div>
+    <dialog id="n-conf" class="dialogo conf-dialogo">
+      <div class="dialogo-cab"><h2>Conferir a nota com o sistema</h2><button type="button" class="btn btn-pequeno" data-conf-fechar>Fechar</button></div>
+      <div class="conf-resumo" data-conf-resumo></div>
+      <div class="tabela-rolagem conf-lista"><table class="tabela tabela-compacta">
+        <thead><tr><th class="centro">Conferido</th><th>#</th><th class="col-nome">Item da nota</th><th>Código de barras</th>
+          <th class="num">Qtd. nota</th><th class="num">Entra na loja</th><th class="num">Custo un.</th><th>Atenção</th></tr></thead>
+        <tbody data-conf-itens></tbody></table></div>
+      <div class="conf-rodape">
+        <button type="button" class="btn" data-conf-todos>Marcar os itens sem aviso</button>
+        <span class="dica" data-conf-falta></span>
+        <button type="button" class="btn" data-conf-fechar>Voltar e corrigir</button>
+        <button type="button" class="btn btn-primario" data-conf-ok disabled>${n.pedido ? "Salvar correção" : "Enviar para a loja"} (F10)</button>
+      </div>
+      <div class="dica" data-conf-msg role="status"></div>
+    </dialog>`;
 
   const msg = (t, tipo = "alerta") => ($("#n-msg").innerHTML = t ? `<div class="aviso aviso-${tipo}">${ico(tipo === "ok" ? "ok" : "alerta", 18)}<span>${t}</span></div>` : "");
   const erro = (t) => { $("#n-erro").innerHTML = t ? `${ico("bloqueio", 18)}<span>${h(t)}</span>` : ""; $("#n-erro").hidden = !t; };
@@ -353,9 +464,9 @@ async function telaNota(c, sub) {
       const q = (s) => tr.querySelector(s);
       q(".n-qtd").onchange = (e) => { it.quantidade = lerNumero(e.target.value) || 0; if (!it.atualizar) sugerirItem(it); else it.margem = custoItem(it) > 0 ? r2n((it.preco_novo / custoItem(it) - 1) * 100) : null; mudou(); };
       const livre = it.produto && !ocupado.has(it.produto.produto_id);   // pode marcar "Mudar preço"
-      if (q(".n-margem")) q(".n-margem").onchange = (e) => { it.margem = lerNumero(e.target.value) ?? 0; it.preco_novo = r2n(custoItem(it) * (1 + it.margem / 100)); it.atualizar = livre; mudou(); };
-      if (q(".n-preco")) q(".n-preco").onchange = (e) => { it.preco_novo = lerNumero(e.target.value); const cu = custoItem(it); it.margem = cu > 0 && it.preco_novo ? r2n((it.preco_novo / cu - 1) * 100) : null; it.atualizar = livre; mudou(); };
-      if (q(".n-atu")) q(".n-atu").onchange = (e) => { it.atualizar = e.target.checked; guardarNota(); };
+      if (q(".n-margem")) q(".n-margem").onchange = (e) => { it.margem = lerNumero(e.target.value) ?? 0; it.preco_novo = r2n(custoItem(it) * (1 + it.margem / 100)); it.atualizar = livre; igualarPreco(it); mudou(); };
+      if (q(".n-preco")) q(".n-preco").onchange = (e) => { it.preco_novo = lerNumero(e.target.value); const cu = custoItem(it); it.margem = cu > 0 && it.preco_novo ? r2n((it.preco_novo / cu - 1) * 100) : null; it.atualizar = livre; igualarPreco(it); mudou(); };
+      if (q(".n-atu")) q(".n-atu").onchange = (e) => { it.atualizar = e.target.checked; igualarPreco(it); mudou(); };
       if (q(".n-trocar")) q(".n-trocar").onclick = () => { it.produto = null; sugerirItem(it); mudou(); $(`#n-itens tr[data-n="${tr.dataset.n}"] .n-ligar`)?.focus(); };
       if (q(".n-ligar")) q(".n-ligar").onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); ligarItem(it, e.target.value.trim()); } };
     });
@@ -434,14 +545,29 @@ async function telaNota(c, sub) {
 
   // ---- ligar um item: código exato / código de barras entra direto; descrição abre a lista para escolher
   async function ligarItem(it, t) {
-    return buscarProduto(t, `Ligar: ${it.descricao_nota}`, (p) => { it.produto = p; sugerirItem(it); mudou(); });
+    return buscarProduto(t, `Ligar: ${it.descricao_nota}`, (p) => {
+      it.produto = p; sugerirItem(it);
+      ligarCores(it, p);
+      // outra cor deste produto já estava com o preço novo marcado: vale para esta também
+      const marcado = n.itens.find((o) => o.atualizar && o.produto?.produto_id === p.produto_id);
+      if (marcado) igualarPreco(marcado);
+      mudou();
+    });
+  }
+  // outras cores na nota: pergunta se liga ao mesmo produto (a quantidade segue a mesma conversão do item ligado)
+  function ligarCores(it, p) {
+    const outros = parecidos(it);
+    if (!outros.length) return;
+    if (!confirm(`Estes itens parecem ser o mesmo produto em outra cor:\n\n${outros.map((o) => `${n.itens.indexOf(o) + 1}. ${o.descricao_nota}`).join("\n")}\n\nLigar também a ${p.codigo} ${p.descricao}?`)) return;
+    for (const o of outros) { o.produto = p; o.quantidade = r4(o.quantidade_nota * (it.quantidade_nota ? it.quantidade / it.quantidade_nota : 1)); sugerirItem(o); }
+    msg(`${outros.length + 1} itens ligados a ${h(p.codigo)}. Os códigos de barras de cada cor serão gravados nele quando a loja lançar.`, "ok");
   }
   async function buscarProduto(t, titulo, escolher) {
     if (t.length < 2) return;
     const cod = t.replace(/\s/g, "");
     let q = sb.from("produto").select(SEL_PROD), exato = true;
     if (/^\d{1,3}-\d{1,4}$/.test(cod)) { const [g, s] = cod.split("-"); q = q.eq("grupo_id", Number(g)).eq("sequencia", Number(s)); }
-    else if (/^\d{8,14}$/.test(cod)) q = q.eq("codigo_barras", cod);
+    else if (/^\d{8,14}$/.test(cod)) q = q.or(await filtroBarras(cod));
     else { exato = false; for (const w of t.split(/\s+/)) q = q.ilike("descricao", `%${w}%`); }
     const achou = await uma(q.order("ativo", { ascending: false }).order("descricao").limit(30));
     if (exato && achou.length === 1) return escolher(achou[0]);
@@ -549,9 +675,90 @@ async function telaNota(c, sub) {
   };
   if (n.pedido) $("#n-cancelar-pedido").onclick = () => { const id = n.pedido.id; NOTA = null; cancelarPedido(id, true); };
 
+  // ---- conferência NOTA x SISTEMA (nota por XML): um quadro por produto da loja, com os itens (cores) ligados a ele
+  const conf = $("#n-conf"), cq = (s) => conf.querySelector(s);
+  let sis = [];                                  // resposta de conferirNota, na ordem dos itens
+  let leitura = 0;                               // nº da última leitura de código: resposta atrasada de uma anterior é ignorada
+  async function abrirConferencia() {
+    sis = await conferirNota(n);
+    for (const i of n.itens) i.conferido = false;             // mudou algo na tela? confere de novo
+    cq("[data-conf-msg]").textContent = "";
+    desenharConferencia();
+    conf.showModal();
+  }
+  function desenharConferencia() {
+    const texto = { JA: "já é deste produto", NOVO: "será gravado neste produto", OUTRO: "é de outro produto", INVALIDO: "dígito errado" };
+    const ids = [...new Set(n.itens.map((i) => i.produto.produto_id))];
+    cq("[data-conf-itens]").innerHTML = ids.map((id) => {
+      const ks = n.itens.map((_, k) => k).filter((k) => n.itens[k].produto.produto_id === id);
+      const s = sis[ks[0]], it0 = n.itens[ks[0]], est = Number(s.p.estoque_atual) || 0;
+      const entra = ks.reduce((t, k) => t + n.itens[k].quantidade, 0);
+      const novos = new Set(ks.filter((k) => sis[k].situacao === "NOVO").map((k) => n.itens[k].ean)).size;
+      return `<tr class="conf-produto"><td colspan="8"><strong><span class="mono">${h(s.p.codigo)}</span> ${h(s.p.descricao)}</strong>
+          <span>${ks.length > 1 ? ks.length + " itens da nota neste produto · " : ""}estoque ${Q(est)} → <b>${Q(est + entra)}</b>
+          · venda ${R(s.p.preco_venda)}${it0.atualizar ? ` → <b>${R(it0.preco_novo)}</b>` : " (não muda)"}
+          · códigos de barras ${s.barras}${novos ? ` → <b>${s.barras + novos}</b>` : ""}</span></td></tr>`
+        + ks.map((k) => {
+          const it = n.itens[k], av = avisosDe(it, sis[k]);
+          const ean = it.ean && !it.ean_digitado ? `<span class="mono">${h(it.ean)}</span>`
+            : `<input class="mono" data-conf-ean="${k}" value="${h(it.ean || "")}" maxlength="14" inputmode="numeric" autocomplete="off" placeholder="passe o leitor" aria-label="Código de barras do item ${k + 1}">`;
+          return `<tr class="${av.length ? "conf-aviso" : ""}${it.conferido ? " conf-ok" : ""}">
+            <td class="centro"><input type="checkbox" data-conf-item="${k}" ${it.conferido ? "checked" : ""} aria-label="Item ${k + 1} conferido"></td>
+            <td class="num">${k + 1}</td>
+            <td>${h(it.descricao_nota)}<div class="dica mono">${h(it.codigo_fornecedor)}</div></td>
+            <td>${ean}<div class="dica">${texto[sis[k].situacao] || "a nota não traz"}</div></td>
+            <td class="num">${Q(it.quantidade_nota)} ${h(it.unidade || "")}</td><td class="num">${Q(it.quantidade)}</td><td class="num">${R(custoItem(it))}</td>
+            <td>${av.length ? av.map((x) => `<div class="conf-texto">${h(x)}</div>`).join("") : '<span class="dica">nada a apontar</span>'}</td></tr>`;
+        }).join("");
+    }).join("");
+    const t = totalNota(), bate = !n.total_nota || Math.abs(n.total_nota - t) <= 0.009;
+    cq("[data-conf-resumo]").innerHTML = `<span>${n.itens.length} itens na nota, ${ids.length} produtos na loja</span>
+      <span>Total da nota ${R(n.total_nota || t)} · calculado ${R(t)} <b class="${bate ? "positivo" : "negativo"}">${bate ? "confere" : "não confere"}</b></span>`;
+    contarConferidos();
+  }
+  function contarConferidos() {
+    const falta = n.itens.filter((i) => !i.conferido).length;
+    cq("[data-conf-falta]").textContent = falta ? `Falta conferir ${falta} de ${n.itens.length}` : "Tudo conferido";
+    cq("[data-conf-ok]").disabled = falta > 0;
+  }
+  conf.onchange = async (ev) => {
+    const t = ev.target;
+    if (t.dataset.confItem !== undefined) {
+      n.itens[+t.dataset.confItem].conferido = t.checked;
+      t.closest("tr").classList.toggle("conf-ok", t.checked);
+      contarConferidos();
+    }
+    if (t.dataset.confEan !== undefined) {       // código lido na mercadoria: de quem é?
+      const k = +t.dataset.confEan, it = n.itens[k];
+      it.ean = digitos(t.value) || null; it.ean_digitado = true; it.conferido = false;
+      guardarNota();
+      cq("[data-conf-ok]").disabled = true;
+      const vez = ++leitura;
+      cq("[data-conf-msg]").textContent = "Conferindo o código…";
+      try {
+        const r = await conferirNota(n);
+        if (vez !== leitura) return;             // outro código foi lido enquanto isso: vale a resposta dele
+        sis = r; cq("[data-conf-msg]").textContent = "";
+      } catch (e) { cq("[data-conf-msg]").textContent = "Não consegui conferir o código: " + (e.message || e); return; }
+      desenharConferencia();
+      const campos = [...conf.querySelectorAll("[data-conf-ean]")];      // o leitor segue para o próximo item sem código
+      (campos.find((x) => +x.dataset.confEan > k && !x.value) || campos.find((x) => !x.value) || cq("[data-conf-todos]")).focus();
+    }
+  };
+  conf.onkeydown = (ev) => {
+    if (ev.key === "Enter" && ev.target.dataset.confEan !== undefined) { ev.preventDefault(); ev.target.blur(); }
+    if (ev.key === "F10") { ev.preventDefault(); if (!cq("[data-conf-ok]").disabled) cq("[data-conf-ok]").click(); }
+  };
+  conf.onclick = (ev) => {
+    if (ev.target.closest("[data-conf-fechar]")) conf.close();
+    if (ev.target.closest("[data-conf-todos]")) { n.itens.forEach((it, k) => { if (!avisosDe(it, sis[k]).length) it.conferido = true; }); desenharConferencia(); }
+    if (ev.target.closest("[data-conf-ok]")) { conf.close(); enviarNota(); }
+  };
+
   // ---- enviar (mesmas conferências do "Lançar" do sistema; a loja confere tudo de novo)
-  $("#n-enviar").onclick = async (ev) => {
-    const b = ev.currentTarget;            // guardar já: depois de um await o evento não aponta mais para o botão
+  // Nota por XML: 1º o preenchimento, 2º a conferência nota x sistema, e o botão de lá chama enviarNota().
+  const b = $("#n-enviar");
+  b.onclick = async () => {
     erro("");
     ratear(n);
     if (n.manual) try {
@@ -581,6 +788,13 @@ async function telaNota(c, sub) {
       if (Math.abs(somaParcelas() - total) > 0.009) { erro(`Os pagamentos lançados (${R(somaParcelas())}) não fecham com o total da nota (${R(total)}).`); return; }
       if (!n.categoria_pagar_id) { erro("Escolha a categoria das contas a pagar."); return; }
     }
+    if (n.manual) { enviarNota(); return; }
+    b.disabled = true;
+    try { await abrirConferencia(); } catch (e) { erro("Não consegui conferir: " + (e.message || e)); }
+    b.disabled = false;
+  };
+  async function enviarNota() {
+    const total = totalNota();
     const cont = {};
     n.parcelas.forEach((p) => (cont[p.forma] = (cont[p.forma] || 0) + 1));
     const formas = Object.entries(cont).map(([f, q]) => (q > 1 ? `${f} ${q}x` : f)).join(" + ").slice(0, 40) || null;
@@ -594,7 +808,7 @@ async function telaNota(c, sub) {
       parcelas: n.gerar_contas ? n.parcelas.map((p) => ({ vencimento: p.vencimento, valor: r2n(p.valor), documento: p.documento || null, forma: p.forma })) : [],
       itens: n.itens.map((i) => ({
         produto_id: i.produto.produto_id, codigo: i.produto.codigo, descricao: i.produto.descricao,
-        codigo_fornecedor: i.codigo_fornecedor || null, descricao_nota: i.descricao_nota || null, ean: i.ean || null, ncm: i.ncm || null,
+        codigo_fornecedor: i.codigo_fornecedor || null, descricao_nota: i.descricao_nota || null, ean: i.ean || null, ean_digitado: i.ean_digitado || undefined, ncm: i.ncm || null,
         cfop: i.cfop || null, cst: i.cst || null, unidade: i.unidade || null, quantidade_nota: i.quantidade_nota, quantidade: i.quantidade,
         valor_produtos: r2n(i.valor_produtos), desconto: r2n(i.desconto), frete: r2n(i.frete), outras: r2n(i.outras), ipi: r2n(i.ipi),
         icms_st: r2n(i.icms_st), aliquota_icms: i.aliquota_icms ?? null, margem: i.margem,
@@ -603,7 +817,8 @@ async function telaNota(c, sub) {
     };
     const pedido = { tipo: "COMPRA", acao: "LANCAR", chave: null, anterior: null, dados,
       resumo: `NF ${n.numero_nota || "?"}${n.manual ? " (digitada)" : ""} · ${n.fornecedor_nome} · ${n.itens.length} item(ns) · ${R(total)}` };
-    if (!confirm(`Enviar a entrada da NF ${n.numero_nota} (${n.itens.length} item(ns), ${R(total)}) para a loja?`)) return;
+    // nota digitada: só pergunta; nota por XML: já passou pela conferência
+    if (n.manual && !confirm(`Enviar a entrada da NF ${n.numero_nota} (${n.itens.length} item(ns), ${R(total)}) para a loja?`)) return;
     b.disabled = true;
     try {
       const m = await gravarPedido(n.pedido, pedido);
@@ -612,7 +827,7 @@ async function telaNota(c, sub) {
       avisar(m || (corrigindo ? "Nota corrigida." : `Nota ${dados.numero_nota} enviada. Será lançada quando a loja ligar.`));
       location.hash = "#alteracoes";
     } catch (e) { erro(msgErro(e)); b.disabled = false; }
-  };
+  }
 
   desenharItens();
   desenharTotais();

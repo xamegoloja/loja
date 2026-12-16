@@ -850,3 +850,27 @@ body.ocupado .barra-espera { opacity: 1; animation: barra-espera 1.4s ease-in-ou
     .etq-pos { position: absolute; }
     .etq-etiqueta { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 }
+
+/* "Imprimir em" (pré-venda, lista de pré-vendas): este computador ou a térmica de outro terminal — wwwroot/js/impressao.js */
+.imprimir-em { display: flex; flex-direction: column; gap: 4px; margin: 12px 0 0; }
+.imprimir-em label { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--texto-2); }
+.imprimir-em select { flex: 1; min-width: 0; }
+[data-imprimir-status][data-tipo="ok"] { color: var(--ok); }
+[data-imprimir-status][data-tipo="erro"] { color: var(--erro); }
+
+/* ---------- entrada de mercadoria: conferência nota x sistema (Pages/Compras/Entrada, entrada.js) ---------- */
+.conf-dialogo { width: min(1240px, calc(100vw - 32px)); max-height: 92vh; }
+.conf-dialogo[open] { display: flex; flex-direction: column; }
+.conf-resumo { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 24px; margin-bottom: 10px; }
+.conf-lista { flex: 1; min-height: 0; overflow: auto; border: 1px solid var(--borda); border-radius: var(--raio); }
+.conf-lista th { position: sticky; top: 0; z-index: 1; }
+.conf-lista input[type=checkbox] { width: 20px; height: 20px; }
+.conf-lista input[data-conf-ean] { width: 150px; }
+.conf-lista td { vertical-align: top; }
+.conf-produto td { background: var(--neutro-fundo); padding-top: 10px; }
+.conf-produto td > span { margin-left: 14px; font-size: 13px; }
+.conf-aviso td { background: var(--alerta-fundo); }
+.conf-ok td { background: none; }
+.conf-texto { color: var(--alerta); font-size: 13px; white-space: normal; min-width: 230px; }
+.conf-rodape { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 14px; }
+.conf-rodape [data-conf-falta] { margin-right: auto; }

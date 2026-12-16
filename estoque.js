@@ -114,7 +114,7 @@ async function abaEstoque(c) {
     let q = sb.from("produto").select("produto_id,codigo,descricao,estoque_atual,ativo");
     let exato = true;
     if (/^\d{1,3}-\d{1,4}$/.test(cod)) { const [g, s] = cod.split("-"); q = q.eq("grupo_id", Number(g)).eq("sequencia", Number(s)); }
-    else if (/^\d{8,14}$/.test(cod)) q = q.eq("codigo_barras", cod);
+    else if (/^\d{8,14}$/.test(cod)) q = q.or(await filtroBarras(cod));
     else { exato = false; for (const w of t.split(/\s+/)) q = q.ilike("descricao", `%${w}%`); q = q.eq("ativo", true); }
     const achou = await uma(q.order("descricao").limit(50));
     if (!achou.length) { msg(`Nenhum produto encontrado para "${h(t)}".`); return; }
