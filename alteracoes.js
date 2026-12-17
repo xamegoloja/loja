@@ -438,7 +438,7 @@ async function abaAlteracoes(c) {
                 <button class="btn" id="a-novo-grupo">${ico("mais", 18)} Novo grupo</button>
                 <a class="btn" href="#estoque">${ico("conferencia-estoque", 18)} Acerto de estoque</a>
                 <a class="btn" href="#precos">${ico("reajuste", 18)} Reajuste de preços</a>
-                <a class="btn" href="#compras">${ico("compras", 18)} Entrada de nota</a>` : ""}
+                <a class="btn" href="#compras">${ico("compras", 18)} Entrada de mercadoria</a>` : ""}
       <span class="dica">Clique num pedido para ver campo a campo${PODE ? ", corrigir ou cancelar" : ""}.</span>
     </div>
     ${tabela(cols, pend.map(linha), null, "Pendentes")}

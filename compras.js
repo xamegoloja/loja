@@ -21,7 +21,10 @@
 //   - Nota já lançada (mesma chave) não entra de novo; nota já num pedido pendente também não (corrija aquele).
 //   - CNPJ da nota fora do cadastro (Felipe, 17/12/2026): muitos fornecedores não têm CNPJ. A página sugere os parecidos e quem
 //     envia escolhe: um que já existe ou cadastrar novo. No que já existe, a loja completa o cadastro com os dados da nota (CNPJ,
-//     endereço, telefone...) ao lançar; nome, fantasia e o que já está preenchido em CNPJ e telefone não mudam.
+//     endereço, telefone...) ao lançar. O quadro mostra cadastro x nota, campo a campo, e só muda o que ficar marcado
+//     (compararFornecedor = Servicos/FornecedorNota.cs da loja: mudou lá, mude aqui).
+//   - TELA IGUAL À DA LOJA (Felipe, 17/12/2026): mesma ordem, textos e classes de Pages/Compras/Entrada.cshtml na nota por XML. Só
+//     muda o fim: aqui "Enviar para a loja" cria o pedido; lá "Lançar entrada" grava na hora. Mudou lá, mude aqui.
 //   - Fornecedor novo é cadastrado pela loja ao aplicar (se a loja já tiver o CNPJ, usa o de lá).
 //   - Se o preço de venda de um item marcado mudou na loja depois que a web leu, a loja RECUSA o pedido inteiro.
 //     Por isso "Mudar preço" fica travado no produto que já está em outro pedido pendente que mexe no preço
@@ -40,7 +43,7 @@
 // =====================================================================================
 "use strict";
 
-ABAS.compras = ["Entrada de nota", abaCompras];
+ABAS.compras = ["Entrada de mercadoria", abaCompras];
 const RASCUNHO_NOTA = "loja.nota.rascunho";
 const FORMAS_PAGAR = ["Boleto", "PIX", "Transferência", "Dinheiro", "Cheque", "Cartão de crédito", "Débito em conta"];
 const PRAZO_PADRAO = { "Boleto": "30", "Cheque": "30", "Cartão de crédito": "30" };   // demais: 0 = à vista
@@ -63,7 +66,7 @@ function lerNfe(texto) {
   if (!inf) throw new Error("Este XML não é de uma NF-e (não achei o grupo infNFe). Confira se é o XML da nota do fornecedor.");
   const ide = el(inf, "ide");
   if (T(ide, "mod") === "65") throw new Error("Este XML é de uma NFC-e (cupom), não de uma NF-e de compra.");
-  const emit = el(inf, "emit"), end = el(emit, "enderEmit");
+  const emit = el(inf, "emit"), end = el(emit, "enderEmit"), dest = el(inf, "dest");
   const itens = todos(inf, "det").map((det, k) => {
     const p = el(det, "prod"), imp = el(det, "imposto");
     const icms = el(imp, "ICMS")?.children[0] || null;            // ICMS00, ICMS60, ICMSSN102...
@@ -85,7 +88,7 @@ function lerNfe(texto) {
   const chave = (inf.getAttribute("Id") || "").replace("NFe", "");
   return {
     chave: chave.length === 44 ? chave : null, numero_nota: T(ide, "nNF"), serie: T(ide, "serie"),
-    emissao: (T(ide, "dhEmi") || T(ide, "dEmi") || "").slice(0, 10) || null,
+    emissao: (T(ide, "dhEmi") || T(ide, "dEmi") || "").slice(0, 10) || null, destinatario_cnpj: T(dest, "CNPJ"),
     emitente: {
       cnpj: T(emit, "CNPJ") || T(emit, "CPF"), nome: T(emit, "xNome") || "(sem nome)", nome_fantasia: T(emit, "xFant"), ie: T(emit, "IE"),
       endereco: [T(end, "xLgr"), T(end, "nro"), T(end, "xCpl")].filter(Boolean).join(", "), bairro: T(end, "xBairro"),
@@ -264,15 +267,42 @@ const PALAVRAS_COMUNS = new Set(("INDUSTRIA INDUSTRIAL INDUSTRIAS COMERCIO COMER
   "CONFECCAO BRINQUEDOS BRINQ PLASTICOS PAPELARIA UTILIDADES UTIL DOMESTICAS DOMEST REPRESENTACOES SERVICOS GRUPO CASA PARA").split(" "));
 const palavrasNome = (a, b) => new Set(`${a || ""} ${b || ""}`.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase().split(/[^A-Z0-9]+/)
   .filter((p) => p.length >= 4 && !PALAVRAS_COMUNS.has(p) && !/^\d+$/.test(p)));
-// Até 6 fornecedores que podem ser o da nota: mesma empresa (8 primeiros dígitos do CNPJ) ou, sem CNPJ, com palavra do nome em comum
-async function fornecedoresParecidos(emitente) {
+const SEL_FORN = "fornecedor_id,nome,nome_fantasia,cnpj,cidade,uf,ativo,inscricao_estadual,endereco,bairro,cep,telefone,ultima_compra";
+// Até 6 fornecedores que podem ser o da nota: mesma empresa (8 primeiros dígitos do CNPJ) ou, sem CNPJ, com palavra do nome em
+// comum; os de compra mais recente primeiro
+function fornecedoresParecidos(emitente, forns) {
   const raiz = digitos(emitente.cnpj).length === 14 ? digitos(emitente.cnpj).slice(0, 8) : null;
   const nota = palavrasNome(emitente.nome, emitente.nome_fantasia);
   const pontos = (f) => (digitos(f.cnpj) ? (raiz && digitos(f.cnpj).startsWith(raiz) ? 100 : 0)
     : [...palavrasNome(f.nome, f.nome_fantasia)].filter((p) => nota.has(p)).length);
-  return (await todas(() => sb.from("fornecedor").select("fornecedor_id,nome,nome_fantasia,cnpj,ativo").eq("ativo", true)))
-    .map((f) => ({ f, p: pontos(f) })).filter((x) => x.p > 0).sort((a, b) => b.p - a.p || b.f.fornecedor_id - a.f.fornecedor_id).slice(0, 6).map((x) => x.f);
+  return forns.filter((f) => f.ativo).map((f) => ({ f, p: pontos(f) })).filter((x) => x.p > 0)
+    .sort((a, b) => b.p - a.p || (b.f.ultima_compra || "").localeCompare(a.f.ultima_compra || "")).slice(0, 6).map((x) => x.f);
 }
+// O que a nota traz de diferente do cadastro (igual FornecedorNota.Comparar). campo = nome usado na gravação da loja; marcar = já vem
+// marcado: vazio no cadastro, inscrição estadual e endereço. CNPJ e telefone já preenchidos, nome e fantasia nunca vêm marcados.
+const simples = (x) => String(x || "").normalize("NFD").replace(/\p{Mn}/gu, "").toUpperCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+function compararFornecedor(cad, nota) {
+  const lista = [];
+  const ver = (campo, rotulo, tem, veio, tamanho, soDigitos, trocar, completar = true) => {
+    veio = (soDigitos ? digitos(veio) : String(veio || "").trim()).slice(0, tamanho).trim();
+    if (!veio) return;                                   // a nota não traz: não mexe
+    const vazio = !String(tem || "").trim();
+    if (!vazio && (soDigitos ? digitos(tem) === veio : simples(tem) === simples(veio))) return;
+    lista.push({ campo, rotulo, cadastro: vazio ? null : tem, nota: veio, marcar: vazio ? completar : trocar });
+  };
+  ver("cnpj", "CNPJ", cad.cnpj, nota.cnpj, 14, true, false);
+  ver("nome", "Nome (razão social)", cad.nome, nota.nome, 80, false, false, false);
+  ver("nomeFantasia", "Nome fantasia", cad.nome_fantasia, nota.nome_fantasia, 80, false, false, false);
+  ver("inscricaoEstadual", "Inscrição estadual", cad.inscricao_estadual, nota.ie, 20, true, true);
+  ver("endereco", "Endereço", cad.endereco, nota.endereco, 80, false, true);
+  ver("bairro", "Bairro", cad.bairro, nota.bairro, 50, false, true);
+  ver("cidade", "Cidade", cad.cidade, nota.cidade, 60, false, true);
+  ver("uf", "UF", cad.uf, nota.uf, 2, false, true);
+  ver("cep", "CEP", cad.cep, nota.cep, 8, true, true);
+  ver("telefone", "Telefone", cad.telefone, nota.telefone, 20, true, false);
+  return lista;
+}
+const cnpjBr = (c) => { const d = digitos(c); return d.length === 14 ? d.replace(/(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})/, "$1.$2.$3/$4-$5") : c || ""; };
 
 // Produto da loja de cada item (na ordem dos itens; null = não achou): 1º código na nota deste fornecedor (entradas anteriores: a
 // tabela que guarda o código de cada cor e, na falta, a antiga, com um código por produto), 2º código de barras (principal ou de outra cor)
@@ -314,7 +344,8 @@ async function montarNota(nfe) {
     pedido: null, chave: nfe.chave, numero_nota: nfe.numero_nota, serie: nfe.serie, emissao: nfe.emissao, entrada: hoje(),
     total_nota: nfe.total_nota, fornecedor_id: forn?.fornecedor_id ?? null, fornecedor_nome: forn ? forn.nome_fantasia || forn.nome : nfe.emitente.nome,
     // não achou pelo CNPJ: fica sem fornecedor até quem envia escolher um que já existe ou "cadastrar novo"
-    novo_fornecedor: null, fornecedor_cnpj: cnpj, emitente: nfe.emitente, atualizar_fornecedor: true,
+    novo_fornecedor: null, fornecedor_cnpj: cnpj, emitente: nfe.emitente, destinatario_cnpj: nfe.destinatario_cnpj,
+    campos_fornecedor: null,        // campos do cadastro marcados para atualizar (null = os que já vêm marcados)
     categoria_pagar_id: (cats.find((c) => c.descricao.startsWith("Mercadoria")) || cats[0])?.categoria_pagar_id ?? null,
     gerar_contas: true, observacao: "",
     itens: nfe.itens.map((i, k) => {
@@ -338,7 +369,8 @@ async function notaDoPedido(x) {
     manual, despesas: manual ? Object.fromEntries(DESPESAS.map(([k]) => [k, soma(k)])) : undefined,
     pedido: x, chave: d.chave, numero_nota: d.numero_nota, serie: d.serie, emissao: d.emissao, entrada: d.entrada, total_nota: d.total_nota,
     fornecedor_id: d.fornecedor_id ?? null, fornecedor_nome: d.fornecedor_nome, novo_fornecedor: d.novo_fornecedor ?? null, fornecedor_cnpj: d.fornecedor_cnpj,
-    emitente: d.fornecedor_nota ?? d.novo_fornecedor ?? null, atualizar_fornecedor: d.atualizar_fornecedor !== false,
+    emitente: d.fornecedor_nota ?? d.novo_fornecedor ?? null, destinatario_cnpj: d.destinatario_cnpj ?? null,
+    campos_fornecedor: d.atualizar_campos?.map((x) => x.campo) ?? (d.atualizar_fornecedor === false && d.fornecedor_nota ? [] : null),
     categoria_pagar_id: d.categoria_pagar_id, gerar_contas: d.gerar_contas !== false, observacao: d.observacao || "",
     itens: d.itens.map((i) => ({ ...i, produto: prods[i.produto_id] || null, margem: i.margem ?? null, preco_novo: i.preco_venda ?? null, atualizar: !!i.atualizar_preco,
       valor_unitario: manual && i.quantidade > 0 ? r4(i.valor_produtos / i.quantidade) : undefined })),
@@ -349,8 +381,8 @@ async function notaDoPedido(x) {
 // ================================================================== TELA
 async function abaCompras(c) {
   await atualizarPode();
-  const sub = "Importe o XML da NF-e do fornecedor ou digite a nota impressa. A loja lança a entrada (estoque, custo, preços e contas a pagar) quando o sistema ligar.";
-  if (!PODE) { c.innerHTML = `${cabecalho("Entrada de nota", sub)}${avisoLigada()}`; return; }
+  const sub = "Dá entrada no estoque, atualiza o custo (e o preço de venda, se você quiser) e gera o contas a pagar. A loja lança quando o sistema ligar.";
+  if (!PODE) { c.innerHTML = `${cabecalho("Entrada de mercadoria", sub)}${avisoLigada()}`; return; }
 
   if (NOTA_PEDIDO) { const p = NOTA_PEDIDO; NOTA_PEDIDO = null; NOTA = await notaDoPedido(p); }
   else if (!NOTA || NOTA.pedido) {
@@ -364,32 +396,34 @@ async function abaCompras(c) {
 // ---- passo 1: escolher o arquivo XML ou digitar a nota
 function telaEscolherXml(c, sub) {
   c.innerHTML = `
-    ${cabecalho("Entrada de nota", sub)}
-    <div class="grade2">
+    ${cabecalho("Entrada de mercadoria", sub)}
+    <div id="n-msg"></div>
+    <div class="entrada-inicio">
+      <form class="painel" id="n-form-xml">
+        <div class="titulo-painel">${ico("compras", 20)} Importar o XML da NF-e</div>
+        <p class="dica">O arquivo .xml que o fornecedor manda por e-mail (ou baixado no portal da NF-e). Os itens, o fornecedor e as duplicatas vêm sozinhos.</p>
+        <input type="file" id="n-arquivo" accept=".xml,text/xml,application/xml" required aria-label="Arquivo XML da nota">
+        <div class="regra-acoes"><button class="btn btn-primario" id="n-ler">Ler a nota</button></div>
+      </form>
       <div class="painel">
-        <div class="titulo-secao">Pelo XML da nota</div>
-        <div class="campo"><label for="n-arquivo">Arquivo XML da nota (NF-e do fornecedor)</label>
-          <input type="file" id="n-arquivo" accept=".xml,text/xml,application/xml"></div>
-        <p class="dica">O XML vem por e-mail do fornecedor ou pelo portal da SEFAZ. A página só lê a nota; nada é lançado até a loja ligar.</p>
-        <div id="n-msg"></div>
-      </div>
-      <div class="painel">
-        <div class="titulo-secao">Nota sem XML (só impressa)</div>
-        <p class="dica">Digite a nota: escolha o fornecedor, informe número, série e emissão e adicione os produtos com a quantidade e o valor da nota.</p>
-        <button class="btn btn-primario" id="n-manual">${ico("editar", 18)} Digitar a nota</button>
+        <div class="titulo-painel">${ico("produtos", 20)} Digitar a nota</div>
+        <p class="dica">Para nota sem XML: escolha o fornecedor e vá incluindo os produtos com quantidade e valor.</p>
+        <div class="regra-acoes"><button type="button" class="btn" id="n-manual">Digitar a nota</button></div>
       </div>
     </div>`;
   $("#n-manual").onclick = async () => { NOTA = await novaNotaManual(); guardarNota(); mostrarAba("compras"); };
-  $("#n-arquivo").onchange = async (e) => {
-    const f = e.target.files[0]; if (!f) return;
-    $("#n-msg").innerHTML = `<div class="carregando">Lendo a nota…</div>`;
+  $("#n-form-xml").onsubmit = async (e) => {
+    e.preventDefault();
+    const f = $("#n-arquivo").files[0], b = $("#n-ler");
+    if (!f) return;
+    $("#n-msg").innerHTML = ""; b.disabled = true; b.textContent = "Lendo a nota…";
     try {
       NOTA = await montarNota(lerNfe(await f.text()));
       guardarNota();
       mostrarAba("compras");
     } catch (err) {
       $("#n-msg").innerHTML = `<div class="aviso aviso-erro">${ico("bloqueio", 18)}<span>${h(err.message || err)}</span></div>`;
-      e.target.value = "";
+      b.disabled = false; b.textContent = "Ler a nota";
     }
   };
 }
@@ -398,7 +432,9 @@ function telaEscolherXml(c, sub) {
 async function telaNota(c, sub) {
   const n = NOTA;
   if (!n.manual) n.emitente ??= n.novo_fornecedor;         // rascunho de antes de 17/12/2026
-  const [cats, ocupadoTodos] = await Promise.all([uma(sb.from("categoria_pagar").select("*").order("descricao")), produtosOcupados(n.pedido?.id)]);
+  const [cats, ocupadoTodos, forns, empresa] = await Promise.all([uma(sb.from("categoria_pagar").select("*").order("descricao")), produtosOcupados(n.pedido?.id),
+    n.manual ? [] : todas(() => sb.from("fornecedor").select(SEL_FORN)), uma(sb.from("parametro").select("valor").eq("chave", "EMPRESA_CNPJ"))]);
+  forns.sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR"));
   // só interessa pedido de preço/produto (outra nota com o mesmo produto não atrapalha a atualização de preço desta)
   const pendTipo = Object.fromEntries((await uma(sb.from("alteracao").select("id,tipo").eq("situacao", "PENDENTE"))).map((x) => [x.id, x.tipo]));
   const ocupado = new Map([...ocupadoTodos].filter(([, id]) => pendTipo[id] !== "COMPRA"));
@@ -406,55 +442,75 @@ async function telaNota(c, sub) {
   const semLigar = () => n.itens.filter((i) => !i.produto).length;
   ratear(n);
   const cabNota = n.manual ? `
-    <div class="painel"><div class="titulo-secao">Nota digitada (sem XML)</div><div class="grade">
+    <div class="painel"><div class="titulo-painel">Nota digitada (sem XML)</div><div class="grade">
       <div class="campo c3"><label for="n-forn">Fornecedor *</label>
         <input type="search" id="n-forn" autocomplete="off" placeholder="nome ou CNPJ + Enter" value="${h(n.fornecedor_nome || "")}"></div>
       <div class="campo c1"><label for="n-num">Nota nº *</label><input id="n-num" maxlength="20" autocomplete="off" value="${h(n.numero_nota || "")}"></div>
       <div class="campo c1"><label for="n-serie">Série</label><input id="n-serie" maxlength="3" autocomplete="off" value="${h(n.serie || "")}"></div>
       <div class="campo c1"><label for="n-emissao">Emissão</label><input type="date" id="n-emissao" value="${h(n.emissao || "")}"></div>
       <div class="campo c2"><label for="n-entrada">Data de entrada *</label><input type="date" id="n-entrada" value="${h(n.entrada || hoje())}"></div>
-      <div class="campo c8"><label for="n-add">Adicionar produto</label>
-        <input type="search" id="n-add" autocomplete="off" placeholder="código (001-001), código de barras ou descrição + Enter"></div>
+      <div class="campo c8" style="position:relative"><label for="n-add">Adicionar produto</label>
+        <input type="search" id="n-add" autocomplete="off" placeholder="código (001-001), código de barras ou descrição"></div>
     </div></div>` : `
-    <div class="painel"><div class="grade">
-      <div class="campo c3"><label>Fornecedor</label><input readonly id="n-forn-nome" value="${h(n.fornecedor_nome || "")}"></div>
-      <div class="campo c1"><label>Nota nº</label><input readonly value="${h(n.numero_nota || "")}"></div>
-      <div class="campo c1"><label>Série</label><input readonly value="${h(n.serie || "")}"></div>
-      <div class="campo c1"><label>Emissão</label><input readonly value="${D(n.emissao)}"></div>
-      <div class="campo c2"><label for="n-entrada">Data de entrada *</label><input type="date" id="n-entrada" value="${h(n.entrada || hoje())}"></div>
-      ${n.chave ? `<div class="dica c8 mono">Chave de acesso: ${h(n.chave.replace(/(\d{4})/g, "$1 ").trim())}</div>` : ""}
-    </div></div>`;
-  c.innerHTML = `
-    ${cabecalho(n.manual ? "Entrada de nota (digitada)" : "Entrada de nota (XML)", sub)}
-    ${n.pedido ? `<div class="nota">Corrigindo o pedido nº ${n.pedido.id}, ainda não aplicado na loja.</div>` : ""}
-    ${cabNota}
-    ${!n.manual && n.emitente ? `<div class="painel" id="n-fornecedor" style="margin:16px 0"></div>` : ""}
-    <div id="n-msg"></div>
-    <div id="n-itens"></div>
-    <div class="grade2" style="margin-top:16px">
-      <div class="painel"><div class="titulo-secao">Totais</div><table class="tabela tabela-compacta"><tbody id="n-totais"></tbody></table></div>
-      <div class="painel">
-        <div class="titulo-secao">Pagamento</div>
-        <div class="grade">
-          <label class="check c8"><input type="checkbox" id="n-gerar" ${n.gerar_contas ? "checked" : ""}> Gerar contas a pagar</label>
-          <div class="campo c4"><label for="n-cat">Categoria</label><select id="n-cat">${cats.filter((x) => x.ativo || x.categoria_pagar_id === n.categoria_pagar_id)
-            .map((x) => `<option value="${x.categoria_pagar_id}" ${x.categoria_pagar_id === n.categoria_pagar_id ? "selected" : ""}>${h(x.descricao)}</option>`).join("")}</select></div>
-        </div>
-        <div class="grade" id="n-pag-lancar">
-          <div class="campo c2"><label for="n-pforma">Forma</label><select id="n-pforma">${FORMAS_PAGAR.map((f) => `<option>${f}</option>`).join("")}</select></div>
-          <div class="campo c2"><label for="n-pvalor">Valor R$</label><input id="n-pvalor" class="num" inputmode="decimal" autocomplete="off"></div>
-          <div class="campo c2"><label for="n-pprazo">Prazos (dias)</label><input id="n-pprazo" autocomplete="off" placeholder="30/60/90 · 0 = à vista"></div>
-          <div class="campo c2"><label>&nbsp;</label><button class="btn" id="n-plancar">Lançar (Enter)</button></div>
-        </div>
-        <div id="n-parcelas"></div>
-        <div class="campo"><label for="n-obs">Observação</label><input id="n-obs" maxlength="400" value="${h(n.observacao || "")}"></div>
+    <section class="painel">
+      <div class="titulo-painel">Nota</div>
+      <div class="grade">
+        <div class="campo c1"><label for="n-emissao">Emissão</label><input id="n-emissao" type="date" readonly value="${h(n.emissao || "")}"></div>
+        <div class="campo c4"><label for="n-forn-sel">Fornecedor *</label><select id="n-forn-sel"><option value="">— escolha o fornecedor —</option>
+            ${n.emitente ? `<option value="novo">NOVO: ${h(n.emitente.nome)} (cadastrar)</option>` : ""}
+            ${forns.filter((f) => f.ativo || f.fornecedor_id === n.fornecedor_id).map((f) => `<option value="${f.fornecedor_id}">${h(f.nome)}${f.nome_fantasia && f.nome_fantasia !== f.nome ? ` (${h(f.nome_fantasia)})` : ""}</option>`).join("")}</select>
+          ${n.fornecedor_cnpj ? `<div class="dica">CNPJ na nota: ${h(cnpjBr(n.fornecedor_cnpj))}</div>` : ""}</div>
+        <div class="campo c1"><label for="n-num">Nota fiscal</label><input id="n-num" class="mono" readonly value="${h(n.numero_nota || "")}"></div>
+        <div class="campo c1"><label for="n-serie">Série</label><input id="n-serie" class="mono" readonly value="${h(n.serie || "")}"></div>
+        <div class="campo c1"><label for="n-entrada">Entrada *</label><input id="n-entrada" type="date" value="${h(n.entrada || hoje())}"></div>
       </div>
+      ${n.chave ? `<div class="dica mono">Chave de acesso: ${h(n.chave.replace(/(\d{4})/g, "$1 ").trim())}</div>` : ""}
+      ${n.emitente ? `<div id="n-fornecedor" style="margin-top:12px"></div>` : ""}
+    </section>`;
+  // avisos no alto, como na loja
+  const meu = digitos(empresa[0]?.valor), avisos = [];
+  if (!n.manual && meu && digitos(n.destinatario_cnpj) && digitos(n.destinatario_cnpj) !== meu) avisos.push(`Atenção: o destinatário da nota (CNPJ ${cnpjBr(n.destinatario_cnpj)}) não é a loja.`);
+  if (!n.manual && semLigar()) avisos.push(`${semLigar()} item(ns) sem produto da loja: ligue cada um (busque pelo código, código de barras ou descrição).`);
+  c.innerHTML = `
+    ${cabecalho("Entrada de mercadoria", sub)}
+    ${n.pedido ? `<div class="nota">Corrigindo o pedido nº ${n.pedido.id}, ainda não aplicado na loja.</div>` : ""}
+    ${avisos.map((a) => `<div class="aviso aviso-alerta" style="margin:0 0 10px">${ico("alerta", 18)}<span>${h(a)}</span></div>`).join("")}
+    ${cabNota}
+    <h2 class="titulo-secao">Itens <span class="dica" id="n-resumo-itens"></span></h2>
+    <div class="painel painel-tabela"><div class="tabela-rolagem"><table class="tabela tabela-compacta tabela-entrada">
+      <thead id="n-itens-cab"></thead><tbody id="n-itens"></tbody></table></div></div>
+    <div class="entrada-rodape">
+      <section class="painel"><div class="titulo-painel">Totais</div><table class="tabela tabela-compacta"><tbody id="n-totais"></tbody></table></section>
+      <section class="painel">
+        <div class="titulo-painel">Forma de pagamento</div>
+        <div class="cp-entrada">
+          <div class="campo"><label for="n-pforma">Forma</label><select id="n-pforma">${FORMAS_PAGAR.map((f) => `<option>${f}</option>`).join("")}</select></div>
+          <div class="campo"><label for="n-pvalor">Valor R$</label><input id="n-pvalor" class="num" inputmode="decimal" autocomplete="off"></div>
+          <div class="campo"><label for="n-pprazo">Prazos (dias)</label><input id="n-pprazo" autocomplete="off" placeholder="30/60/90 · 0 = à vista"></div>
+          <button type="button" class="btn btn-primario" id="n-plancar">Lançar (Enter)</button>
+        </div>
+        <div class="tabela-rolagem"><table class="tabela tabela-compacta cp-lista" style="min-width:0">
+          <thead><tr><th>#</th><th>Forma</th><th>Vencimento</th><th class="num">Valor</th><th>Documento</th><th></th></tr></thead>
+          <tbody id="n-parcelas" data-parcelas></tbody></table></div>
+        <div class="cp-resumo">
+          <div><span>Total da nota</span><strong id="n-ptotal"></strong></div>
+          <div><span>Lançado</span><strong id="n-plancado"></strong></div>
+          <div class="cp-falta"><span id="n-pfalta-rotulo">Falta</span><strong id="n-pfalta"></strong></div>
+        </div>
+        <div class="grade" style="margin-top:12px">
+          <div class="campo c4"><label for="n-cat">Categoria (contas a pagar)</label><select id="n-cat">${cats.filter((x) => x.ativo || x.categoria_pagar_id === n.categoria_pagar_id)
+            .map((x) => `<option value="${x.categoria_pagar_id}" ${x.categoria_pagar_id === n.categoria_pagar_id ? "selected" : ""}>${h(x.descricao)}</option>`).join("")}</select></div>
+          <div class="campo c4" style="align-self:end"><label class="check"><input type="checkbox" id="n-gerar" ${n.gerar_contas ? "checked" : ""}> Gerar contas a pagar</label>
+            <span class="dica">Desmarque se a nota já foi paga e não deve entrar no contas a pagar.</span></div>
+        </div>
+        <div class="campo" style="margin-top:8px"><label for="n-obs">Observação</label><input id="n-obs" maxlength="400" value="${h(n.observacao || "")}"></div>
+      </section>
     </div>
-    <div class="aviso aviso-erro" id="n-erro" hidden></div>
-    <div class="rodape-form">
-      ${n.pedido ? `<button class="btn" id="n-cancelar-pedido">${ico("lixeira", 18)} Cancelar o pedido</button>` : ""}
-      <button class="btn" id="n-descartar">${n.pedido ? "Sair da correção" : "Descartar esta nota"}</button>
-      <button class="btn btn-primario" id="n-enviar">${n.manual ? (n.pedido ? "Salvar correção" : "Enviar para a loja") : "Conferir e enviar"}</button>
+    <div class="entrada-acoes painel">
+      <span id="n-msg" class="dica" role="status"></span>
+      ${n.pedido ? `<button type="button" class="btn" id="n-cancelar-pedido">${ico("lixeira", 18)} Cancelar o pedido</button>` : ""}
+      <button type="button" class="btn" id="n-descartar">${n.pedido ? "Sair da correção" : "Descartar esta nota"}</button>
+      <button type="button" class="btn btn-primario" id="n-enviar">${n.pedido ? "Salvar correção" : "Enviar para a loja"} (F10)</button>
     </div>
     <dialog id="n-conf" class="dialogo conf-dialogo">
       <div class="dialogo-cab"><h2>Conferir a nota com o sistema</h2><button type="button" class="btn btn-pequeno" data-conf-fechar>Fechar</button></div>
@@ -472,77 +528,92 @@ async function telaNota(c, sub) {
       <div class="dica" data-conf-msg role="status"></div>
     </dialog>`;
 
-  const msg = (t, tipo = "alerta") => ($("#n-msg").innerHTML = t ? `<div class="aviso aviso-${tipo}">${ico(tipo === "ok" ? "ok" : "alerta", 18)}<span>${t}</span></div>` : "");
-  const erro = (t) => { $("#n-erro").innerHTML = t ? `${ico("bloqueio", 18)}<span>${h(t)}</span>` : ""; $("#n-erro").hidden = !t; };
-
+  // mensagem ao lado do botão de enviar (erro = vermelho, ok = verde)
+  const msg = (t, tipo) => { const m = $("#n-msg"); if (m) { m.textContent = t || ""; m.className = "dica " + (tipo === "erro" ? "negativo" : tipo === "ok" ? "positivo" : ""); } };
+  const erro = (t) => msg(t, "erro");
   // ---- coluna "Novo custo": campo com a sugestão (ou o digitado) e, embaixo, o custo pela nota e o do cadastro
-  const celulaCusto = (it, cu) => (it.produto ? `<input class="num n-custo" inputmode="decimal" style="width:85px" value="${fmtNum(custoNovo(it), 2)}" aria-label="Novo custo do produto" title="O custo que vai ficar no produto. Não muda o total da nota.">` : "")
+  const celulaCusto = (it, cu) => (it.produto ? `<input class="num n-custo" inputmode="decimal" value="${fmtNum(custoNovo(it), 4)}" aria-label="Novo custo do produto" title="O custo que vai ficar no produto. Não muda o total da nota.">` : "")
     + `<div class="dica">nota ${cu ? R(cu) : "—"}${it.produto?.preco_compra ? `<br>cadastro ${R(it.produto.preco_compra)}` : ""}</div>`;
+  const DICA_CUSTO = "O custo que vai ficar no produto. Vem com o custo do cadastro (ou o da nota, se for maior) e pode ser mudado. Não muda o total da nota.";
+  const thMudar = `<th title="Marcado: o produto passa a ter o Preço novo. Desmarcado: o preço de venda fica como está. Aqui marca ou desmarca todos."><label class="check"><input type="checkbox" id="n-todos"> Mudar preço</label></th>`;
+  $("#n-itens-cab").innerHTML = n.manual
+    ? `<tr><th>#</th><th class="col-nome">Produto da loja</th><th class="num">Qtd.</th><th class="num">Valor unit. nota</th><th class="num" title="${DICA_CUSTO}">Novo custo</th>
+        <th class="num">Margem %</th><th class="num">Preço novo</th>${thMudar}<th></th></tr>`
+    : `<tr><th>#</th><th class="col-nome">Item na nota</th><th class="col-nome">Produto da loja</th><th class="num">Qtd. loja</th>
+        <th class="num" title="${DICA_CUSTO}">Novo custo</th><th class="num">Preço atual</th><th class="num">Margem %</th><th class="num">Preço novo</th>${thMudar}</tr>`;
+  // "Mudar preço" de um item; travado se o preço do produto já está em outro pedido pendente
+  const celulaMudar = (it) => { const p = it.produto, ped = p && ocupado.get(p.produto_id); return !p ? "" : ped
+    ? `<span title="O preço deste produto já está no pedido pendente nº ${ped}">${ico("bloqueio", 16)} nº ${ped}</span>`
+    : `<input type="checkbox" class="n-atu" ${it.atualizar ? "checked" : ""} aria-label="Mudar o preço de venda">`; };
+  $("#n-todos").onchange = (e) => {
+    for (const i of n.itens) if (i.produto && !ocupado.has(i.produto.produto_id)) i.atualizar = e.target.checked;
+    [...n.itens].reverse().forEach(igualarPreco);          // por último vale o 1º item de cada produto
+    mudou();
+  };
+  // Enter num campo da grade = próximo campo (como no sistema). Sair do campo redesenha a grade: guarda a posição antes.
+  $("#n-itens").onkeydown = (e) => {
+    if (e.key !== "Enter" || !e.target.matches("input.num")) return;
+    e.preventDefault();
+    const campos = () => [...$("#n-itens").querySelectorAll("input")];
+    const k = campos().indexOf(e.target);
+    e.target.blur();
+    const prox = campos()[k + 1] || $("#n-pforma");
+    prox.focus(); prox.select?.();
+  };
   // ---- itens: nota x produto da loja
   function desenharItens() {
+    const sem = semLigar();
+    $("#n-resumo-itens").textContent = `${n.itens.length} item(ns)` + (sem ? ` · ${sem} sem produto da loja` : n.itens.length ? " · todos ligados" : "");
     if (n.manual) return desenharItensManual();
-    $("#n-itens").innerHTML = tabela(
-      [{ t: "#" }, { t: "Item na nota", q: 1 }, { t: "Produto da loja", q: 1 }, { t: "Qtd. loja", n: 1 }, { t: "Novo custo", n: 1 },
-       { t: "Preço atual", n: 1 }, { t: "Margem %", n: 1 }, { t: "Preço novo", n: 1 }, { t: "Mudar preço" }],
-      n.itens.map((it, k) => {
-        const p = it.produto, cu = custoItem(it);
-        const extras = [it.ipi ? "IPI " + R(it.ipi) : "", it.icms_st ? "ST " + R(it.icms_st) : "", it.desconto ? "desc. " + R(it.desconto) : "",
-                        it.frete ? "frete " + R(it.frete) : "", it.ean ? "EAN " + h(it.ean) : ""].filter(Boolean).join(" · ");
-        return { cls: p ? "" : "sem-produto", attr: `data-n="${k}"`, cel: [
-          k + 1,
-          `<div><span class="mono">${h(it.codigo_fornecedor)}</span> ${h(it.descricao_nota)}</div>
-           <div class="dica">${N(it.quantidade_nota, 3)} ${h(it.unidade || "")} × ${R(it.valor_produtos / (it.quantidade_nota || 1))} = ${R(it.valor_produtos)}${extras ? " · " + extras : ""}</div>`,
-          p ? `<div><span class="mono">${h(p.codigo)}</span> ${h(p.descricao)}${p.ativo ? "" : ' <span class="selo selo-cinza">inativo</span>'}</div>
-               <div class="dica">estoque ${Q(p.estoque_atual)} ${h(p.unidade || "")} · <button type="button" class="link n-trocar">trocar</button></div>`
-            : `<input type="search" class="n-ligar" placeholder="ligar: código, barras ou descrição + Enter" autocomplete="off">`,
-          `<input class="num n-qtd" inputmode="decimal" style="width:80px" value="${fmtNum(it.quantidade, 3)}" title="Quantidade na unidade da loja (ex.: caixa com 12 = 12)">`,
-          celulaCusto(it, cu),
-          p ? R(p.preco_venda) : "",
-          p ? `<input class="num n-margem" inputmode="decimal" style="width:70px" value="${it.margem == null ? "" : fmtNum(it.margem, 2)}">` : "",
-          p ? `<input class="num n-preco" inputmode="decimal" style="width:90px" value="${it.preco_novo == null ? "" : fmtNum(it.preco_novo, 2)}">` : "",
-          !p ? "" : ocupado.has(p.produto_id) ? `<span title="O preço deste produto já está no pedido pendente nº ${ocupado.get(p.produto_id)}">${ico("bloqueio", 16)} nº ${ocupado.get(p.produto_id)}</span>`
-            : `<input type="checkbox" class="n-atu" ${it.atualizar ? "checked" : ""} aria-label="Mudar o preço de venda">`] };
-      }),
-      [`${n.itens.length} item(ns)`, semLigar() ? `<span class="negativo">${semLigar()} sem produto da loja</span>` : "todos ligados", "", "", "", "", "", "", ""],
-      `Itens da nota <span class="dica">marque "Mudar preço" para gravar o preço novo no produto · o "Novo custo" vem do cadastro e pode ser mudado</span>`);
-    const linhas = $("#n-itens").querySelectorAll("tr[data-n]");
-    linhas.forEach((tr) => {
+    $("#n-itens").innerHTML = n.itens.map((it, k) => {
+      const p = it.produto, cu = custoItem(it);
+      const nota = `<div><span class="mono">${h(it.codigo_fornecedor)}</span> ${h(it.descricao_nota)}</div>
+        <div class="dica">${N(it.quantidade_nota, 3)} ${h(it.unidade || "")} × ${R(it.valor_produtos / (it.quantidade_nota || 1))} = ${R(it.valor_produtos)}
+          ${it.ipi ? " · IPI " + R(it.ipi) : ""}${it.icms_st ? " · ST " + R(it.icms_st) : ""}${it.desconto ? " · desc. " + R(it.desconto) : ""}${it.ean ? " · EAN " + h(it.ean) : ""}</div>`;
+      const prod = p
+        ? `<div><span class="mono">${h(p.codigo)}</span> ${h(p.descricao)}${p.ativo ? "" : ' <span class="selo selo-cinza">inativo</span>'}</div>
+           <div class="dica">estoque ${Q(p.estoque_atual)} ${h(p.unidade || "")} · <button type="button" class="link n-trocar">trocar</button></div>`
+        : `<div class="ligar"><input type="search" class="n-ligar${it.erro ? " invalido" : ""}" placeholder="ligar: código, barras ou descrição" autocomplete="off" aria-label="Produto da loja do item ${k + 1}"></div>`;
+      return `<tr data-n="${k}" class="${p ? "" : "sem-produto"}">
+        <td class="num">${k + 1}</td><td>${nota}</td><td>${prod}</td>
+        <td class="num"><input class="num qtd n-qtd" inputmode="decimal" value="${fmtNum(it.quantidade, 3)}" title="Quantidade na unidade da loja (ex.: caixa com 12 = 12)"></td>
+        <td class="num">${celulaCusto(it, cu)}</td>
+        <td class="num">${p ? R(p.preco_venda) : ""}</td>
+        <td class="num">${p ? `<input class="num n-margem" inputmode="decimal" value="${it.margem == null ? "" : fmtNum(it.margem, 2)}" aria-label="Margem %">` : ""}</td>
+        <td class="num">${p ? `<input class="num n-preco" inputmode="decimal" value="${it.preco_novo == null ? "" : fmtNum(it.preco_novo, 2)}" aria-label="Preço novo">` : ""}</td>
+        <td class="centro">${celulaMudar(it)}</td></tr>`;
+    }).join("");
+    $("#n-itens").querySelectorAll("tr[data-n]").forEach((tr) => {
       const it = n.itens[Number(tr.dataset.n)];
-      const q = (s) => tr.querySelector(s);
-      q(".n-qtd").onchange = (e) => { it.quantidade = lerNumero(e.target.value) || 0; if (!it.atualizar) sugerirItem(it); else it.margem = custoNovo(it) > 0 ? r2n((it.preco_novo / custoNovo(it) - 1) * 100) : null; mudou(); };
+      const q = (x) => tr.querySelector(x);
       const livre = it.produto && !ocupado.has(it.produto.produto_id);   // pode marcar "Mudar preço"
-      if (q(".n-margem")) q(".n-margem").onchange = (e) => { it.margem = lerNumero(e.target.value) ?? 0; it.preco_novo = r2n(custoNovo(it) * (1 + it.margem / 100)); it.atualizar = livre; igualarPreco(it); mudou(); };
-      if (q(".n-preco")) q(".n-preco").onchange = (e) => { it.preco_novo = lerNumero(e.target.value); const cu = custoNovo(it); it.margem = cu > 0 && it.preco_novo ? r2n((it.preco_novo / cu - 1) * 100) : null; it.atualizar = livre; igualarPreco(it); mudou(); };
+      // mudou a quantidade: o custo muda e o preço novo segue a margem, marcado ou não (igual à loja)
+      q(".n-qtd").onchange = (e) => { it.quantidade = lerNumero(e.target.value) || 0; if (it.produto) it.preco_novo = r2n(custoNovo(it) * (1 + (it.margem || 0) / 100)); if (it.atualizar) igualarPreco(it); mudou(); };
+      if (!it.produto) { ligarBusca(q(".n-ligar"), (p) => ligarItem(it, p)); return; }
+      q(".n-margem").onchange = (e) => { it.margem = lerNumero(e.target.value) ?? 0; it.preco_novo = r2n(custoNovo(it) * (1 + it.margem / 100)); it.atualizar = livre; igualarPreco(it); mudou(); };
+      q(".n-preco").onchange = (e) => { it.preco_novo = lerNumero(e.target.value); const cu = custoNovo(it); it.margem = cu > 0 && it.preco_novo ? r2n((it.preco_novo / cu - 1) * 100) : null; it.atualizar = livre; igualarPreco(it); mudou(); };
       if (q(".n-atu")) q(".n-atu").onchange = (e) => { it.atualizar = e.target.checked; igualarPreco(it); mudou(); };
-      if (q(".n-custo")) q(".n-custo").onchange = (e) => { digitarCusto(it, lerNumero(e.target.value) || 0); mudou(); };
-      if (q(".n-trocar")) q(".n-trocar").onclick = () => { it.produto = null; it.custo_manual = false; sugerirItem(it); mudou(); $(`#n-itens tr[data-n="${tr.dataset.n}"] .n-ligar`)?.focus(); };
-      if (q(".n-ligar")) q(".n-ligar").onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); ligarItem(it, e.target.value.trim()); } };
+      q(".n-custo").onchange = (e) => { digitarCusto(it, lerNumero(e.target.value) || 0); mudou(); };
+      q(".n-trocar").onclick = () => { it.produto = null; it.pela_escolha = false; it.custo_manual = false; sugerirItem(it); mudou(); $(`#n-itens tr[data-n="${tr.dataset.n}"] .n-ligar`)?.focus(); };
     });
   }
   function mudou() { ratear(n); guardarNota(); desenharItens(); desenharTotais(); }
 
   // ---- nota digitada: itens = produtos da loja com quantidade e valor unitário da nota
   function desenharItensManual() {
-    $("#n-itens").innerHTML = !n.itens.length ? `<p class="dica" style="margin:12px 0">Nenhum produto ainda: use "Adicionar produto" acima.</p>` : tabela(
-      [{ t: "#" }, { t: "Produto da loja", q: 1 }, { t: "Qtd.", n: 1 }, { t: "Valor unit. nota", n: 1 }, { t: "Novo custo", n: 1 },
-       { t: "Margem %", n: 1 }, { t: "Preço novo", n: 1 }, { t: "Mudar preço" }, { t: "" }],
-      n.itens.map((it, k) => {
-        const p = it.produto, cu = custoItem(it);
-        return { attr: `data-n="${k}"`, cel: [
-          k + 1,
-          `<div><span class="mono">${h(p.codigo)}</span> ${h(p.descricao)}${p.ativo ? "" : ' <span class="selo selo-cinza">inativo</span>'}</div>
-           <div class="dica">estoque ${Q(p.estoque_atual)} ${h(p.unidade || "")}</div>`,
-          `<input class="num n-qtd" inputmode="decimal" style="width:75px" value="${fmtNum(it.quantidade, 3)}">`,
-          `<input class="num n-vu" inputmode="decimal" style="width:85px" value="${fmtNum(it.valor_unitario || 0, 2)}"><div class="dica">= ${R(it.valor_produtos)}</div>`,
-          celulaCusto(it, cu),
-          `<input class="num n-margem" inputmode="decimal" style="width:65px" value="${it.margem == null ? "" : fmtNum(it.margem, 2)}">`,
-          `<input class="num n-preco" inputmode="decimal" style="width:85px" value="${it.preco_novo == null ? "" : fmtNum(it.preco_novo, 2)}"><div class="dica">atual ${R(p.preco_venda)}</div>`,
-          ocupado.has(p.produto_id) ? `<span title="O preço deste produto já está no pedido pendente nº ${ocupado.get(p.produto_id)}">${ico("bloqueio", 16)} nº ${ocupado.get(p.produto_id)}</span>`
-            : `<input type="checkbox" class="n-atu" ${it.atualizar ? "checked" : ""} aria-label="Mudar o preço de venda">`,
-          `<button class="btn btn-pequeno n-tirar" title="Tirar o item">${ico("lixeira", 16)}</button>`] };
-      }),
-      [`${n.itens.length} item(ns)`, "", "", R(n.itens.reduce((t, i) => t + i.valor_produtos, 0)), "", "", "", "", ""],
-      `Itens da nota <span class="dica">desconto, frete, IPI e ST do total são rateados entre os itens (custo) · marque "Mudar preço" para gravar o preço novo</span>`);
+    $("#n-itens").innerHTML = n.itens.map((it, k) => {
+      const p = it.produto, cu = custoItem(it);
+      return `<tr data-n="${k}"><td class="num">${k + 1}</td>
+        <td><div><span class="mono">${h(p.codigo)}</span> ${h(p.descricao)}${p.ativo ? "" : ' <span class="selo selo-cinza">inativo</span>'}</div>
+          <div class="dica">estoque ${Q(p.estoque_atual)} ${h(p.unidade || "")}</div></td>
+        <td class="num"><input class="num qtd n-qtd" inputmode="decimal" value="${fmtNum(it.quantidade, 3)}" aria-label="Quantidade"></td>
+        <td class="num"><input class="num n-vu" inputmode="decimal" value="${fmtNum(it.valor_unitario || 0, 2)}" aria-label="Valor unitário na nota"><div class="dica">= ${R(it.valor_produtos)}</div></td>
+        <td class="num">${celulaCusto(it, cu)}</td>
+        <td class="num"><input class="num n-margem" inputmode="decimal" value="${it.margem == null ? "" : fmtNum(it.margem, 2)}" aria-label="Margem %"></td>
+        <td class="num"><input class="num n-preco" inputmode="decimal" value="${it.preco_novo == null ? "" : fmtNum(it.preco_novo, 2)}" aria-label="Preço novo"><div class="dica">atual ${R(p.preco_venda)}</div></td>
+        <td class="centro">${celulaMudar(it)}</td>
+        <td><button type="button" class="btn btn-pequeno n-tirar" title="Tirar o item">✕</button></td></tr>`;
+    }).join("") || `<tr><td colspan="9" class="vazio">Nenhum produto ainda: use "Adicionar produto", acima.</td></tr>`;
     $("#n-itens").querySelectorAll("tr[data-n]").forEach((tr) => {
       const it = n.itens[Number(tr.dataset.n)], q = (x) => tr.querySelector(x);
       const livre = !ocupado.has(it.produto.produto_id);
@@ -572,112 +643,161 @@ async function telaNota(c, sub) {
     const campo = $(`#n-itens tr[data-n="${k}"] .n-qtd`); campo?.focus(); campo?.select();
   }
 
-  // ---- nota por XML: escolher o fornecedor (quando o CNPJ não está no cadastro) e completar o cadastro dele com a nota
-  let fornParecidos = null;
-  async function desenharFornecedor() {
+  // ---- nota por XML: fornecedor da nota x cadastro (igual ao bloco "fornecedor da nota" do entrada.js da loja)
+  const selForn = $("#n-forn-sel");
+  const fornDaNota = () => forns.find((f) => f.fornecedor_id === n.fornecedor_id) || null;
+  let fornLendo = 0;         // procurando os produtos pelos códigos do fornecedor escolhido
+  const diferencas = () => (fornDaNota() && n.emitente ? compararFornecedor(fornDaNota(), n.emitente) : []);
+  const marcada = (d) => (n.campos_fornecedor ? n.campos_fornecedor.includes(d.campo) : d.marcar);
+  function desenharFornecedor() {
+    if (n.manual) return;
+    selForn.value = n.fornecedor_id ? String(n.fornecedor_id) : n.novo_fornecedor ? "novo" : "";
     const q = $("#n-fornecedor");
     if (!q) return;
-    $("#n-forn-nome").value = n.fornecedor_nome || "";
-    const quem = `<b>${h(n.emitente.nome)}</b> (CNPJ ${h(n.fornecedor_cnpj || "não informado")})`;
-    if (n.fornecedor_id) {
-      q.innerHTML = `<label class="check"><input type="checkbox" id="n-forn-atualizar" ${n.atualizar_fornecedor !== false ? "checked" : ""}>
-          Atualizar o cadastro de ${h(n.fornecedor_nome)} com os dados da nota</label>
-        <p class="dica">Nota de ${quem}. Ao lançar, a loja completa o que estiver vazio (CNPJ, inscrição, endereço, telefone) e atualiza o endereço. O nome não muda.</p>
-        <button type="button" class="btn btn-pequeno" data-forn="">Trocar o fornecedor</button>`;
-      $("#n-forn-atualizar").onchange = (e) => { n.atualizar_fornecedor = e.target.checked; guardarNota(); };
-    } else if (n.novo_fornecedor) {
-      q.innerHTML = `<div class="aviso aviso-alerta">${ico("alerta", 18)}<span>Fornecedor novo: ${quem} será cadastrado pela loja ao lançar.</span></div>
-        <button type="button" class="btn" data-forn="">Já existe: escolher no cadastro</button>`;
-    } else {
-      fornParecidos ??= await fornecedoresParecidos(n.emitente).catch(() => []);
-      q.innerHTML = `<div class="aviso aviso-alerta">${ico("alerta", 18)}<span>Escolha o fornecedor da nota: ${quem}.
+    const quem = `<b>${h(n.emitente.nome)}</b> (CNPJ ${h(cnpjBr(n.fornecedor_cnpj) || "não informado")})`, f = fornDaNota();
+    if (!n.fornecedor_id && !n.novo_fornecedor) {
+      const lista = fornecedoresParecidos(n.emitente, forns).map((p) => `<button type="button" class="btn" data-forn="${p.fornecedor_id}">${h(p.nome)}${p.nome_fantasia ? ` (${h(p.nome_fantasia)})` : ""}${p.ultima_compra ? ` · última compra ${D(p.ultima_compra)}` : ""}</button>`).join("");
+      q.innerHTML = `<div class="aviso aviso-alerta"><span>O CNPJ desta nota não está no cadastro: ${quem}.
           Se a loja já tem este fornecedor com outro nome, escolha-o, para não cadastrar duas vezes.</span></div>
-        <p class="dica">${fornParecidos.length ? "Parecidos no cadastro:" : "Não achei nenhum parecido no cadastro."}</p>
-        <div class="caixa-acoes">${fornParecidos.map((f) => `<button type="button" class="btn" data-forn="${f.fornecedor_id}">${h(f.nome)}${f.nome_fantasia ? ` (${h(f.nome_fantasia)})` : ""}</button>`).join("")}
-          <button type="button" class="btn" data-forn="novo">É novo: cadastrar</button></div>
-        <div class="campo" style="margin-top:12px"><label for="n-forn-busca">Procurar outro no cadastro</label>
-          <input type="search" id="n-forn-busca" autocomplete="off" placeholder="nome ou CNPJ + Enter"></div>`;
-      $("#n-forn-busca").onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); buscarFornecedor(e.target.value.trim(), usarFornecedor); } };
+        <p class="dica">${lista ? "Parecidos no cadastro:" : "Não achei nenhum parecido. Procure na lista Fornecedor, acima, ou cadastre."}</p>
+        <div class="caixa-acoes">${lista}<button type="button" class="btn" data-forn="novo">É novo: cadastrar</button></div>
+        ${lista ? '<p class="dica">Se for outro, procure na lista Fornecedor, acima.</p>' : ""}`;
+    } else if (n.novo_fornecedor) {
+      q.innerHTML = `<div class="aviso aviso-alerta"><span>Fornecedor novo: ${quem} será cadastrado pela loja ao lançar.</span></div>
+        <div class="caixa-acoes"><button type="button" class="btn" data-forn="">Já existe: escolher no cadastro</button></div>`;
+    } else {
+      const ds = diferencas();
+      if (!f || !ds.length) { q.innerHTML = `<p class="dica">${f ? "O cadastro do fornecedor está igual à nota." : ""}</p>`; return; }
+      const outroCnpj = ds.some((d) => d.campo === "cnpj" && d.cadastro);
+      q.innerHTML = (outroCnpj ? `<div class="aviso aviso-alerta"><span>${h(f.nome)} já tem outro CNPJ no cadastro (${h(cnpjBr(f.cnpj))}). Confira se é o mesmo fornecedor ou uma filial.</span></div>` : "")
+        + `<details ${ds.some(marcada) ? "open" : ""}><summary><b>Atualizar o cadastro de ${h(f.nome)}</b> com os dados da nota (<span id="n-forn-qtd"></span>)</summary>
+        <div class="tabela-rolagem"><table class="tabela tabela-compacta"><thead><tr><th>Atualizar</th><th>Dado</th><th>No cadastro</th><th class="col-nome">Na nota</th></tr></thead><tbody>`
+        + ds.map((d) => `<tr><td><input type="checkbox" data-forn-campo="${d.campo}" ${marcada(d) ? "checked" : ""} aria-label="Atualizar ${h(d.rotulo)}"></td><td>${h(d.rotulo)}</td>
+            <td>${d.cadastro ? h(d.cadastro) : '<span class="dica">vazio</span>'}</td><td>${h(d.nota)}${d.campo === "nome" && !f.nome_fantasia
+              ? `<div class="dica">Se marcar, "${h(f.nome)}" passa a ser o nome fantasia.</div>` : ""}</td></tr>`).join("")
+        + `</tbody></table></div><p class="dica">O que estiver marcado é gravado pela loja junto com a nota.</p></details>`;
+      const contar = () => { const x = diferencas().filter(marcada).length; $("#n-forn-qtd").textContent = x ? `${x} marcado(s)` : "nada marcado"; };
+      q.querySelectorAll("[data-forn-campo]").forEach((x) => (x.onchange = () => {
+        n.campos_fornecedor = [...q.querySelectorAll("[data-forn-campo]:checked")].map((y) => y.dataset.fornCampo);
+        guardarNota(); contar();
+      }));
+      contar();
     }
-    q.querySelectorAll("[data-forn]").forEach((b) => (b.onclick = () => usarFornecedor(
-      b.dataset.forn === "novo" ? "novo" : (fornParecidos || []).find((f) => f.fornecedor_id === Number(b.dataset.forn)) || null)));
+    q.querySelectorAll("[data-forn]").forEach((b) => (b.onclick = () => { usarFornecedor(b.dataset.forn); if (!b.dataset.forn) selForn.focus(); }));
   }
-  // f = fornecedor do cadastro, "novo" ou null (voltar a escolher)
-  async function usarFornecedor(f) {
-    const novo = f === "novo";
-    n.fornecedor_id = f && !novo ? f.fornecedor_id : null;
-    n.novo_fornecedor = novo ? n.emitente : null;
-    n.fornecedor_nome = f && !novo ? f.nome_fantasia || f.nome : n.emitente.nome;
-    n.atualizar_fornecedor = true;
+  if (selForn) selForn.onchange = () => usarFornecedor(selForn.value);
+  // v = código do fornecedor, "novo" ou "" (voltar a escolher)
+  async function usarFornecedor(v) {
+    const f = forns.find((x) => String(x.fornecedor_id) === v);
+    n.fornecedor_id = f?.fornecedor_id ?? null;
+    n.novo_fornecedor = v === "novo" ? n.emitente : null;
+    n.fornecedor_nome = f ? f.nome_fantasia || f.nome : n.emitente?.nome || "";
+    n.campos_fornecedor = null;
     erro("");
     // itens ligados pelos códigos do fornecedor anterior: desfaz e procura pelos códigos do escolhido
     for (const it of n.itens) if (it.pela_escolha) { it.produto = null; it.pela_escolha = false; it.atualizar = false; sugerirItem(it); }
+    desenharFornecedor(); mudou();
     const vez = n.fornecedor_id;
+    fornLendo++;
     try {
       const prods = await produtosDosItens(n.itens, n.fornecedor_id);
-      if (vez !== n.fornecedor_id) return;             // escolheu outro enquanto lia
-      n.itens.forEach((it, k) => { if (!it.produto && prods[k]) { it.produto = prods[k]; it.pela_escolha = true; sugerirItem(it); } });
-    } catch (e) { erro(msgErro(e)); }
-    guardarNota();
-    await desenharFornecedor();
-    mudou();
+      if (vez !== n.fornecedor_id || !c.isConnected) return;             // escolheu outro (ou saiu da tela) enquanto lia
+      n.itens.forEach((it, k) => { if (!it.produto && prods[k]) { it.produto = prods[k]; it.pela_escolha = true; it.erro = false; sugerirItem(it); } });
+      mudou();
+    } catch (e) { erro("Não consegui procurar os produtos deste fornecedor: " + (e.message || e)); }
+    finally { fornLendo--; }
   }
 
   // ---- nota digitada: fornecedor (só os já cadastrados; fornecedor novo: cadastrar no sistema da loja ou usar o XML)
-  async function buscarFornecedor(t, usar) {
+  async function buscarFornecedor(t) {
     if (t.length < 2) return;
     const dg = digitos(t);
     let q = sb.from("fornecedor").select("fornecedor_id,nome,nome_fantasia,cnpj,ativo");
     if (dg.length >= 8) q = q.ilike("cnpj", `%${dg}%`);
     else for (const w of t.replace(/[,().%*]/g, " ").split(/\s+/).filter(Boolean)) q = q.or(`nome.ilike.%${w}%,nome_fantasia.ilike.%${w}%`);
     const achou = await uma(q.order("ativo", { ascending: false }).order("nome").limit(30));
-    const escolher = usar || ((f) => { n.fornecedor_id = f.fornecedor_id; n.fornecedor_nome = f.nome_fantasia || f.nome; n.fornecedor_cnpj = digitos(f.cnpj || "");
-                              guardarNota(); $("#n-forn").value = n.fornecedor_nome; $("#n-num").focus(); });
+    const escolher = (f) => { n.fornecedor_id = f.fornecedor_id; n.fornecedor_nome = f.nome_fantasia || f.nome; n.fornecedor_cnpj = digitos(f.cnpj || "");
+                              guardarNota(); $("#n-forn").value = n.fornecedor_nome; $("#n-num").focus(); };
     if (achou.length === 1) return escolher(achou[0]);
     abrir("Escolher o fornecedor", achou.length
       ? tabela([{ t: "Código" }, { t: "Fornecedor", q: 1 }, { t: "CNPJ" }],
           achou.map((f) => ({ cls: "clicavel", attr: `data-esc="${f.fornecedor_id}"`, cel: [f.fornecedor_id,
             h(f.nome_fantasia || f.nome) + (f.nome_fantasia && f.nome_fantasia !== f.nome ? `<div class="dica">${h(f.nome)}</div>` : "") + (f.ativo ? "" : ' <span class="selo selo-cinza">inativo</span>'),
             `<span class="mono">${h(f.cnpj || "")}</span>`] })), null, `${achou.length} encontrado(s) <span class="dica">clique para escolher</span>`)
-      : `<p>Nenhum fornecedor para "${h(t)}". ${usar ? 'Se for novo, use o botão "É novo: cadastrar".' : "Fornecedor novo: cadastre no sistema da loja (ou, se tiver o XML, use a entrada pelo XML, que cadastra sozinha)."}</p>`);
+      : `<p>Nenhum fornecedor para "${h(t)}". Fornecedor novo: cadastre no sistema da loja (ou, se tiver o XML, use a entrada pelo XML, que cadastra sozinha).</p>`);
     $("#janela-corpo").querySelectorAll("[data-esc]").forEach((tr) => (tr.onclick = () => { $("#janela").close(); escolher(achou.find((f) => f.fornecedor_id === Number(tr.dataset.esc))); }));
   }
 
-  // ---- ligar um item: código exato / código de barras entra direto; descrição abre a lista para escolher
-  async function ligarItem(it, t) {
-    return buscarProduto(t, `Ligar: ${it.descricao_nota}`, (p) => {
-      it.produto = p; it.pela_escolha = false; sugerirItem(it);
-      ligarCores(it, p);
-      // outra cor deste produto já estava com o preço novo marcado: vale para esta também
-      const marcado = n.itens.find((o) => o.atualizar && o.produto?.produto_id === p.produto_id);
-      if (marcado) igualarPreco(marcado);
-      mudou();
-    });
+  // ---- ligar um item da nota ao produto escolhido
+  function ligarItem(it, p) {
+    const k = n.itens.indexOf(it);
+    it.produto = p; it.pela_escolha = false; it.erro = false; it.custo_manual = false; sugerirItem(it);
+    msg("");
+    ligarCores(it, p);
+    // outra cor deste produto já estava com o preço novo marcado: vale para esta também
+    const marcado = n.itens.find((o) => o.atualizar && o.produto?.produto_id === p.produto_id);
+    if (marcado) igualarPreco(marcado);
+    mudou();
+    const campo = $(`#n-itens tr[data-n="${k}"] .n-qtd`); campo?.focus(); campo?.select();
   }
   // outras cores na nota: pergunta se liga ao mesmo produto (a quantidade segue a mesma conversão do item ligado)
   function ligarCores(it, p) {
     const outros = parecidos(it);
     if (!outros.length) return;
     if (!confirm(`Estes itens parecem ser o mesmo produto em outra cor:\n\n${outros.map((o) => `${n.itens.indexOf(o) + 1}. ${o.descricao_nota}`).join("\n")}\n\nLigar também a ${p.codigo} ${p.descricao}?`)) return;
-    for (const o of outros) { o.produto = p; o.quantidade = r4(o.quantidade_nota * (it.quantidade_nota ? it.quantidade / it.quantidade_nota : 1)); sugerirItem(o); }
-    msg(`${outros.length + 1} itens ligados a ${h(p.codigo)}. Os códigos de barras de cada cor serão gravados nele quando a loja lançar.`, "ok");
+    for (const o of outros) { o.produto = p; o.erro = false; o.custo_manual = false; o.quantidade = r4(o.quantidade_nota * (it.quantidade_nota ? it.quantidade / it.quantidade_nota : 1)); sugerirItem(o); }
+    msg(`${outros.length + 1} itens ligados a ${p.codigo}. Os códigos de barras de cada cor serão gravados nele quando a loja lançar.`, "ok");
   }
-  async function buscarProduto(t, titulo, escolher) {
-    if (t.length < 2) return;
-    const cod = t.replace(/\s/g, "");
-    let q = sb.from("produto").select(SEL_PROD), exato = true;
-    if (/^\d{1,3}-\d{1,4}$/.test(cod)) { const [g, s] = cod.split("-"); q = q.eq("grupo_id", Number(g)).eq("sequencia", Number(s)); }
-    else if (/^\d{8,14}$/.test(cod)) q = q.or(await filtroBarras(cod));
-    else { exato = false; for (const w of t.split(/\s+/)) q = q.ilike("descricao", `%${w}%`); }
-    const achou = await uma(q.order("ativo", { ascending: false }).order("descricao").limit(30));
-    if (exato && achou.length === 1) return escolher(achou[0]);
-    abrir(titulo, achou.length
-      ? tabela([{ t: "Código" }, { t: "Descrição", q: 1 }, { t: "Venda", n: 1 }, { t: "Estoque", n: 1 }],
-          achou.map((p) => ({ cls: "clicavel", attr: `data-esc="${p.produto_id}"`, cel: [`<span class="mono">${h(p.codigo)}</span>`,
-            h(p.descricao) + (p.ativo ? "" : ' <span class="selo selo-cinza">inativo</span>'), R(p.preco_venda), Q(p.estoque_atual)] })),
-          null, `${achou.length === 30 ? "30 primeiros" : achou.length + " encontrado(s)"} <span class="dica">clique para escolher</span>`)
-      : `<p>Nenhum produto para "${h(t)}". Se for produto novo, cadastre em Produtos › Novo produto (vai para a loja junto) ou deixe para lançar a nota no sistema.</p>`);
-    $("#janela-corpo").querySelectorAll("[data-esc]").forEach((tr) => (tr.onclick = () => { $("#janela").close(); escolher(achou.find((p) => p.produto_id === Number(tr.dataset.esc))); }));
+  // Busca de produto num campo (igual à loja): a lista abre enquanto digita; setas marcam, Enter escolhe, Esc fecha.
+  // Enter antes da lista aparecer (leitor de código de barras) ou com um resultado só: escolhe direto.
+  async function procurarProdutos(t) {
+    const cod = t.replace(/\s/g, ""), q = () => sb.from("produto").select(SEL_PROD);
+    const fim = (x) => uma(x.order("ativo", { ascending: false }).order("descricao").limit(20));
+    if (/^\d{1,3}-\d{1,4}$/.test(cod)) { const [g, s] = cod.split("-"); return { exato: true, lista: await fim(q().eq("grupo_id", Number(g)).eq("sequencia", Number(s))) }; }
+    if (/^\d{8,14}$/.test(cod)) return { exato: true, lista: await fim(q().or(await filtroBarras(cod))) };
+    let x = q();
+    for (const w of t.replace(/[,()"\\]/g, " ").split(/\s+/).filter(Boolean)) x = x.or(`descricao.ilike.%${w}%,referencia.eq.${w}`);
+    return { exato: false, lista: await fim(x) };
+  }
+  function ligarBusca(campo, escolher) {
+    let timer = 0, vez = 0, aberta = null;                    // aberta = { t, lista, div, sel }
+    const fechar = () => { aberta?.div.remove(); aberta = null; };
+    const pegar = (p) => { vez++; clearTimeout(timer); fechar(); escolher(p); };
+    const marcar = (k) => {
+      const bs = aberta.div.querySelectorAll("button");
+      if (!bs.length) return;
+      aberta.sel = Math.max(0, Math.min(bs.length - 1, k));
+      bs.forEach((b, i) => b.classList.toggle("sel", i === aberta.sel));
+      bs[aberta.sel].scrollIntoView({ block: "nearest" });
+    };
+    async function buscar(auto) {
+      const t = campo.value.trim(), minha = ++vez;
+      if (t.length < 2) { fechar(); return; }
+      let r;
+      try { r = await procurarProdutos(t); } catch (e) { erro("Não consegui buscar o produto: " + (e.message || e)); return; }
+      if (minha !== vez || !campo.isConnected) return;       // digitou mais ou saiu da tela: resposta atrasada
+      fechar();
+      if (auto && r.lista.length && (r.lista.length === 1 || r.exato)) { pegar(r.lista[0]); return; }
+      const div = document.createElement("div");
+      div.className = "lista-busca";
+      div.innerHTML = r.lista.length
+        ? r.lista.map((p, k) => `<button type="button" data-k="${k}"><span class="mono">${h(p.codigo)}</span> ${h(p.descricao)}${p.ativo ? "" : " (inativo)"}
+            <span class="dica">${R(p.preco_venda)} · est. ${Q(p.estoque_atual)}${p.codigo_barras ? " · " + h(p.codigo_barras) : ""}</span></button>`).join("")
+        : '<div class="dica" style="padding:8px">Nenhum produto. Se for produto novo, cadastre em Produtos › Novo produto; depois que a loja criar o código, ligue aqui.</div>';
+      campo.insertAdjacentElement("afterend", div);
+      aberta = { t, lista: r.lista, div, sel: 0 };
+      marcar(0);
+      div.onmousedown = (e) => { const b = e.target.closest("button"); if (b) { e.preventDefault(); pegar(r.lista[+b.dataset.k]); } };
+    }
+    campo.oninput = () => { clearTimeout(timer); vez++; timer = setTimeout(() => buscar(false), 300); };
+    campo.onblur = () => { clearTimeout(timer); vez++; fechar(); };
+    campo.onkeydown = (e) => {
+      if ((e.key === "ArrowDown" || e.key === "ArrowUp") && aberta?.lista.length) { e.preventDefault(); marcar(aberta.sel + (e.key === "ArrowDown" ? 1 : -1)); }
+      if (e.key === "Escape") fechar();
+      if (e.key !== "Enter") return;
+      e.preventDefault(); clearTimeout(timer);
+      if (aberta?.lista.length && aberta.t === campo.value.trim()) pegar(aberta.lista[aberta.sel]); else buscar(true);
+    };
   }
 
   // ---- totais e parcelas
@@ -706,17 +826,18 @@ async function telaNota(c, sub) {
     desenharParcelas();
   }
   function desenharParcelas() {
-    const gerar = $("#n-gerar").checked;
-    $("#n-pag-lancar").hidden = !gerar; $("#n-cat").disabled = !gerar;
     const t = totalNota(), soma = somaParcelas(), falta = r2n(t - soma);
-    $("#n-parcelas").innerHTML = !gerar ? `<p class="dica">Sem contas a pagar: a nota entra só no estoque e no custo.</p>` :
-      tabela([{ t: "#" }, { t: "Forma" }, { t: "Vencimento" }, { t: "Valor", n: 1 }, { t: "Documento" }, { t: "" }],
-        n.parcelas.map((p, k) => ({ attr: `data-p="${k}"`, cel: [k + 1, h(p.forma),
-          `<input type="date" class="n-pvenc" value="${h(p.vencimento || "")}">`,
-          `<input class="num n-pval" inputmode="decimal" style="width:100px" value="${fmtNum(p.valor, 2)}">`,
-          `<input class="n-pdoc" maxlength="30" placeholder="automático" value="${h(p.documento || "")}">`,
-          `<button class="btn btn-pequeno n-ptirar" title="Tirar">${ico("lixeira", 16)}</button>`] })),
-        [`Total ${R(t)}`, `Lançado ${R(soma)}`, `<span class="${Math.abs(falta) > 0.009 ? "negativo" : "positivo"}">${falta < 0 ? "Passou" : "Falta"} ${R(Math.abs(falta))}</span>`, "", "", ""]);
+    $("#n-parcelas").innerHTML = n.parcelas.map((p, k) => `<tr data-p="${k}"><td class="num">${k + 1}</td><td>${h(p.forma)}</td>
+        <td><input type="date" class="n-pvenc" value="${h(p.vencimento || "")}" aria-label="Vencimento"></td>
+        <td class="num"><input class="num n-pval" inputmode="decimal" value="${fmtNum(p.valor, 2)}" aria-label="Valor"></td>
+        <td><input class="n-pdoc" maxlength="30" placeholder="automático" value="${h(p.documento || "")}" aria-label="Documento"></td>
+        <td><button type="button" class="btn btn-pequeno n-ptirar" title="Tirar">✕</button></td></tr>`).join("")
+      || '<tr><td colspan="6" class="vazio">Nenhum pagamento lançado: escolha a forma e clique em Lançar.</td></tr>';
+    $("#n-ptotal").textContent = R(t);
+    $("#n-plancado").textContent = R(soma);
+    $("#n-pfalta-rotulo").textContent = falta < 0 ? "Passou" : "Falta";
+    $("#n-pfalta").textContent = R(Math.abs(falta));
+    $("#n-pfalta").className = Math.abs(falta) > 0.009 ? "negativo" : "positivo";
     if (document.activeElement !== $("#n-pvalor")) $("#n-pvalor").value = falta > 0.009 ? fmtNum(falta, 2) : "";
     $("#n-parcelas").querySelectorAll("tr[data-p]").forEach((tr) => {
       const p = n.parcelas[Number(tr.dataset.p)];
@@ -759,12 +880,7 @@ async function telaNota(c, sub) {
     $("#n-num").onchange = (e) => { n.numero_nota = e.target.value.trim(); guardarNota(); };
     $("#n-serie").onchange = (e) => { n.serie = e.target.value.trim(); guardarNota(); };
     $("#n-emissao").onchange = (e) => { n.emissao = e.target.value || null; guardarNota(); };
-    $("#n-add").onkeydown = (e) => {
-      if (e.key !== "Enter") return;
-      e.preventDefault();
-      const t = e.target.value.trim(); e.target.value = "";
-      buscarProduto(t, "Adicionar produto", adicionarProduto);
-    };
+    ligarBusca($("#n-add"), (p) => { $("#n-add").value = ""; adicionarProduto(p); });
   }
   $("#n-obs").oninput = (e) => { n.observacao = e.target.value; guardarNota(); };
 
@@ -875,9 +991,10 @@ async function telaNota(c, sub) {
         .filter((x) => x.id !== n.pedido?.id && x.dados?.fornecedor_id === n.fornecedor_id && x.dados?.numero_nota === n.numero_nota && (x.dados?.serie || "") === serie);
       if (pend.length) { erro(`Esta nota já está no pedido pendente nº ${pend[0].id}: corrija aquele pedido em "Alterações para a loja".`); return; }
     } catch (e) { erro(msgErro(e)); return; }
-    if (!n.fornecedor_id && !n.novo_fornecedor) { erro("Escolha o fornecedor: um que já existe ou cadastrar novo (quadro no alto da tela)."); $("#n-fornecedor")?.scrollIntoView({ block: "center" }); return; }
+    if (!n.fornecedor_id && !n.novo_fornecedor) { erro("Escolha o fornecedor: um que já existe ou cadastrar novo (quadro no alto da tela)."); selForn?.focus(); return; }
+    if (fornLendo) { erro("Aguarde: procurando os produtos deste fornecedor."); return; }
     const sem = semLigar();
-    if (sem) { erro(`Ligue os ${sem} item(ns) sem produto da loja.`); return; }
+    if (sem) { for (const i of n.itens) i.erro = !i.produto; desenharItens(); erro(`Ligue os ${sem} item(ns) sem produto da loja.`); return; }
     if (n.itens.some((i) => !(i.quantidade > 0))) { erro("Há item com quantidade zero."); return; }
     if (n.itens.some((i) => i.atualizar && !(i.preco_novo > 0))) { erro("Informe o preço novo nos itens marcados para mudar o preço."); return; }
     if (!n.entrada) { erro("Informe a data de entrada."); return; }
@@ -890,11 +1007,12 @@ async function telaNota(c, sub) {
       if (!n.categoria_pagar_id) { erro("Escolha a categoria das contas a pagar."); return; }
     }
     if (n.manual) { enviarNota(); return; }
-    b.disabled = true;
-    try { await abrirConferencia(); } catch (e) { erro("Não consegui conferir: " + (e.message || e)); }
+    b.disabled = true; msg("Conferindo…");
+    try { await abrirConferencia(); msg(""); } catch (e) { erro("Não consegui conferir: " + (e.message || e)); }
     b.disabled = false;
   };
   async function enviarNota() {
+    const f = fornDaNota(), mudam = n.manual ? [] : diferencas().filter(marcada);      // o que muda no cadastro do fornecedor
     const total = totalNota();
     const cont = {};
     n.parcelas.forEach((p) => (cont[p.forma] = (cont[p.forma] || 0) + 1));
@@ -902,7 +1020,9 @@ async function telaNota(c, sub) {
     const dados = {
       fornecedor_id: n.fornecedor_id, fornecedor_nome: n.fornecedor_nome, fornecedor_cnpj: n.fornecedor_cnpj,
       novo_fornecedor: n.fornecedor_id ? null : n.novo_fornecedor,
-      fornecedor_nota: !n.manual && n.fornecedor_id ? n.emitente ?? null : null, atualizar_fornecedor: !n.manual && !!n.fornecedor_id && !!n.emitente && n.atualizar_fornecedor !== false,
+      fornecedor_nota: !n.manual && n.fornecedor_id ? n.emitente ?? null : null, atualizar_fornecedor: mudam.length > 0,
+      // campos marcados e o que a web viu em cada um: se na loja já mudou, a loja não passa por cima
+      atualizar_campos: f ? mudam.map((x) => ({ campo: x.campo, cadastro: x.cadastro })) : undefined, destinatario_cnpj: n.destinatario_cnpj ?? undefined,
       origem: n.manual ? "DIGITADA" : "XML",
       numero_nota: n.numero_nota, serie: n.serie || null, chave: n.chave, emissao: n.emissao, entrada: n.entrada, total_nota: total,
       observacao: n.observacao?.trim() || null, forma_pagamento: n.gerar_contas ? formas : null,
@@ -935,11 +1055,16 @@ async function telaNota(c, sub) {
   desenharFornecedor();
   desenharItens();
   desenharTotais();
-  const sl = semLigar();
-  if (n.manual) msg(n.itens.length ? "" : "Escolha o fornecedor, informe a nota e adicione os produtos (código, código de barras ou descrição + Enter).");
-  else if (sl) msg(`${sl} item(ns) sem produto da loja: ligue cada um (digite o código, o código de barras ou parte da descrição e Enter).`);
-  else msg("Todos os itens foram ligados a produtos da loja. Confira as quantidades e os preços.", "ok");
 }
+
+// F10 = Enviar para a loja (de qualquer campo da tela). Com a conferência aberta, quem responde é ela.
+document.addEventListener("keydown", (e) => {
+  const b = $("#n-enviar");
+  if (e.key !== "F10" || !b || document.querySelector("dialog[open]")) return;
+  e.preventDefault();
+  document.activeElement?.blur();                 // grava o campo que está sendo digitado
+  if (!b.disabled) b.click();
+});
 
 // Detalhe de uma entrada de nota (chamado por verPedido em alteracoes.js)
 function verPedidoCompra(x) {

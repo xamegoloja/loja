@@ -765,6 +765,7 @@ body.ocupado .barra-espera { opacity: 1; animation: barra-espera 1.4s ease-in-ou
 .tabela-entrada input.qtd { width: 84px; }
 .tabela-entrada tr.sem-produto td { background: var(--alerta-fundo, #fff7e0); }
 .tabela-entrada .ligar { position: relative; }
+.tabela-rolagem:has(.lista-busca) { padding-bottom: 310px; }   /* lista da busca aberta: abre espaço para ela não ficar cortada no fim da tabela */
 .tabela-entrada .ligar input { width: 100%; min-width: 220px; }
 .tabela-entrada input.invalido { border-color: var(--erro); box-shadow: 0 0 0 2px color-mix(in srgb, var(--erro) 25%, transparent); }
 .tabela-entrada .centro { text-align: center; }
@@ -792,7 +793,7 @@ body.ocupado .barra-espera { opacity: 1; animation: barra-espera 1.4s ease-in-ou
 .tabela-entrada tr.linha-editar { cursor: pointer; }
 .tabela-entrada tr.editando td { background: var(--ativo-fundo); }   /* item aberto no painel para alterar */
 .entrada-rodape { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: 16px; margin-top: 16px; }
-@media (max-width: 1000px) { .entrada-rodape { grid-template-columns: 1fr; } }
+@media (max-width: 1000px) { .entrada-rodape { grid-template-columns: minmax(0, 1fr); } }
 .entrada-rodape [data-parcelas] input { width: 100%; }
 .entrada-rodape [data-parcelas] input.num { width: 120px; text-align: right; }
 .entrada-rodape tr.total td { border-top: 2px solid var(--borda); }
