@@ -23,6 +23,11 @@
       if (t !== 'claro' && t !== 'suave' && t !== 'escuro') t = 'claro';
       document.documentElement.setAttribute('data-tema', t);
       document.documentElement.setAttribute('data-tema-escolha', e);
+      // menu (lateral, cima, estreito) e cor escolhidos neste navegador, como em "Layout e cores" do sistema
+      var a = ''; try { a = localStorage.getItem('loja.aparencia') || ''; } catch (x) { }
+      a = a.split('.');
+      document.documentElement.setAttribute('data-menu', ['cima', 'estreito'].indexOf(a[0]) < 0 ? 'lateral' : a[0]);
+      document.documentElement.setAttribute('data-cor', ['petroleo', 'vinho', 'verde', 'roxo'].indexOf(a[1]) < 0 ? 'azul' : a[1]);
     })();
   </script>
   <link rel="stylesheet" href="css/site.css">
@@ -51,34 +56,47 @@
       <ul class="menu-lista">
         <li><a class="menu-item" href="#painel" data-aba="painel"><i data-ico="inicio"></i><span>Início</span></a></li>
       </ul>
-      <div class="menu-grupo-titulo">Cadastros</div>
+      <div class="menu-grupo"><div class="menu-grupo-titulo">Cadastros</div>
       <ul class="menu-lista">
         <li><a class="menu-item" href="#produtos" data-aba="produtos"><i data-ico="produtos"></i><span>Produtos</span></a></li>
         <li><a class="menu-item" href="#grupos" data-aba="grupos"><i data-ico="grupos-produtos"></i><span>Grupos de produtos</span></a></li>
         <li><a class="menu-item" href="#estoque" data-aba="estoque"><i data-ico="conferencia-estoque"></i><span>Acerto de estoque</span></a></li>
         <li><a class="menu-item" href="#precos" data-aba="precos"><i data-ico="reajuste"></i><span>Reajuste de preços</span></a></li>
-      </ul>
-      <div class="menu-grupo-titulo">Movimento</div>
+      </ul></div>
+      <div class="menu-grupo"><div class="menu-grupo-titulo">Movimento</div>
       <ul class="menu-lista">
         <li><a class="menu-item" href="#vendas" data-aba="vendas"><i data-ico="vendas"></i><span>Vendas</span></a></li>
         <li><a class="menu-item" href="#caixa" data-aba="caixa"><i data-ico="caixa"></i><span>Sessões de caixa</span></a></li>
         <li><a class="menu-item" href="#compras" data-aba="compras"><i data-ico="compras"></i><span>Entrada de nota</span></a></li>
-      </ul>
-      <div class="menu-grupo-titulo">Financeiro</div>
+      </ul></div>
+      <div class="menu-grupo"><div class="menu-grupo-titulo">Financeiro</div>
       <ul class="menu-lista">
         <li><a class="menu-item" href="#receber" data-aba="receber"><i data-ico="contas-receber"></i><span>Contas a receber</span></a></li>
         <li><a class="menu-item" href="#pagar" data-aba="pagar"><i data-ico="contas-pagar"></i><span>Contas a pagar</span></a></li>
-      </ul>
-      <div class="menu-grupo-titulo">Relatórios</div>
+      </ul></div>
+      <div class="menu-grupo"><div class="menu-grupo-titulo">Relatórios</div>
       <ul class="menu-lista">
         <li><a class="menu-item" href="#relatorios" data-aba="relatorios"><i data-ico="relatorios"></i><span>Relatórios</span></a></li>
-      </ul>
-      <div class="menu-grupo-titulo">Web</div>
+      </ul></div>
+      <div class="menu-grupo"><div class="menu-grupo-titulo">Web</div>
       <ul class="menu-lista">
         <li><a class="menu-item" href="#alteracoes" data-aba="alteracoes"><i data-ico="movimento"></i><span>Alterações para a loja</span><span class="menu-contador" id="qtd-pendentes" hidden></span></a></li>
-      </ul>
+      </ul></div>
     </nav>
   </aside>
+
+  <!-- telas mais usadas: faixa do menu "Em cima" ou o próprio menu "Estreito" (no menu à esquerda não aparece) -->
+  <nav class="menu-rapido" aria-label="Telas mais usadas">
+    <a href="#painel" data-aba="painel"><i data-ico="inicio"></i> <span>Início</span></a>
+    <a href="#vendas" data-aba="vendas"><i data-ico="vendas"></i> <span>Vendas</span></a>
+    <a href="#receber" data-aba="receber"><i data-ico="contas-receber"></i> <span>Contas a receber</span></a>
+    <a href="#pagar" data-aba="pagar"><i data-ico="contas-pagar"></i> <span>Contas a pagar</span></a>
+    <a href="#produtos" data-aba="produtos"><i data-ico="produtos"></i> <span>Produtos</span></a>
+    <a href="#compras" data-aba="compras"><i data-ico="compras"></i> <span>Entrada de nota</span></a>
+    <a href="#relatorios" data-aba="relatorios"><i data-ico="relatorios"></i> <span>Relatórios</span></a>
+    <a href="#alteracoes" data-aba="alteracoes"><i data-ico="movimento"></i> <span>Alterações</span></a>
+    <button type="button" class="so-estreito" data-abrir-menu><i data-ico="menu"></i> <span>Todas as telas</span></button>
+  </nav>
 
   <div class="conteudo">
     <header class="topo">
@@ -106,6 +124,18 @@
           <button type="button" data-tema-opcao="suave"><i data-ico="olho" data-tam="18"></i> Claro suave</button>
           <button type="button" data-tema-opcao="escuro"><i data-ico="lua" data-tam="18"></i> Escuro</button>
           <button type="button" data-tema-opcao="sistema"><i data-ico="monitor-tema" data-tam="18"></i> Igual ao Windows</button>
+          <div class="tema-titulo">Menu</div>
+          <button type="button" data-menu-opcao="lateral">À esquerda</button>
+          <button type="button" data-menu-opcao="cima">Em cima</button>
+          <button type="button" data-menu-opcao="estreito">Estreito</button>
+          <div class="tema-titulo">Cor</div>
+          <div class="cor-opcoes">
+            <button type="button" data-cor-opcao="azul" title="Azul" aria-label="Azul"><span class="apar-cor" data-cor="azul"></span></button>
+            <button type="button" data-cor-opcao="petroleo" title="Verde-petróleo" aria-label="Verde-petróleo"><span class="apar-cor" data-cor="petroleo"></span></button>
+            <button type="button" data-cor-opcao="vinho" title="Vinho" aria-label="Vinho"><span class="apar-cor" data-cor="vinho"></span></button>
+            <button type="button" data-cor-opcao="verde" title="Verde" aria-label="Verde"><span class="apar-cor" data-cor="verde"></span></button>
+            <button type="button" data-cor-opcao="roxo" title="Roxo" aria-label="Roxo"><span class="apar-cor" data-cor="roxo"></span></button>
+          </div>
         </div>
       </details>
     </header>

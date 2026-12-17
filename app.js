@@ -65,7 +65,24 @@ function aplicarTema(escolha) {
 }
 document.querySelectorAll("[data-tema-opcao]").forEach((b) => (b.onclick = () => { aplicarTema(b.dataset.temaOpcao); $("#tema").open = false; }));
 aplicarTema(document.documentElement.getAttribute("data-tema-escolha") || "sistema");
-$("#btn-menu").onclick = () => document.body.classList.toggle("menu-aberto");
+// menu (data-menu) e cor (data-cor): escolha deste navegador; o desenho está no fim do css/site.css
+function aplicarAparencia(menu, cor) {
+  const raiz = document.documentElement;
+  raiz.setAttribute("data-menu", menu); raiz.setAttribute("data-cor", cor);
+  try { localStorage.setItem("loja.aparencia", `${menu}.${cor}`); } catch { /* sem armazenamento: só não lembra */ }
+  document.querySelectorAll(".menu-grupo-titulo").forEach((t) => (menu === "cima" ? (t.tabIndex = 0) : t.removeAttribute("tabindex")));   // Tab abre o grupo
+  document.querySelectorAll("[data-menu-opcao]").forEach((b) => b.classList.toggle("escolhido", b.dataset.menuOpcao === menu));
+  document.querySelectorAll("[data-cor-opcao]").forEach((b) => b.classList.toggle("escolhido", b.dataset.corOpcao === cor));
+}
+document.querySelectorAll("[data-menu-opcao]").forEach((b) => (b.onclick = () => aplicarAparencia(b.dataset.menuOpcao, document.documentElement.dataset.cor)));
+document.querySelectorAll("[data-cor-opcao]").forEach((b) => (b.onclick = () => aplicarAparencia(document.documentElement.dataset.menu, b.dataset.corOpcao)));
+aplicarAparencia(document.documentElement.dataset.menu, document.documentElement.dataset.cor);
+// abrir o menu completo (celular e menu estreito); clique fora ou Esc fecha
+document.addEventListener("click", (e) => {
+  if (e.target.closest("#btn-menu, [data-abrir-menu]")) document.body.classList.toggle("menu-aberto");
+  else if (!e.target.closest("#menu")) document.body.classList.remove("menu-aberto");
+});
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") { document.body.classList.remove("menu-aberto"); if (document.activeElement?.closest("#menu")) document.activeElement.blur(); } });
 
 // ------------------------------------------------------------------ formatação
 const h = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -253,7 +270,8 @@ window.addEventListener("hashchange", () => mostrarAba(location.hash.slice(1)));
 async function mostrarAba(nome) {
   if (!ABAS[nome]) nome = "painel";
   document.body.classList.remove("menu-aberto");
-  document.querySelectorAll(".menu-item[data-aba]").forEach((a) => a.classList.toggle("ativo", a.dataset.aba === nome));
+  if (document.activeElement?.closest("#menu")) document.activeElement.blur();       // menu "Em cima": recolhe o grupo aberto
+  document.querySelectorAll(".menu-item[data-aba], .menu-rapido [data-aba]").forEach((a) => a.classList.toggle("ativo", a.dataset.aba === nome));
   $("#topo-titulo").textContent = ABAS[nome][0];
   // cada tela desenha num bloco novo: se o usuário trocar de tela antes de terminar de carregar, a resposta
   // atrasada cai no bloco antigo (já fora da página) e não sobrescreve a tela nova

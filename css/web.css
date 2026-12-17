@@ -71,3 +71,13 @@
   .painel { break-inside: avoid; box-shadow: none !important; }
   .rel-calor { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 }
+
+/* ---- menu e cor escolhidos no botão de tema (o desenho vem do site.css) ---- */
+.cor-opcoes { display: flex; gap: 2px; padding: 0 4px; }
+.tema-opcoes .cor-opcoes button { width: 40px; justify-content: center; padding: 0; }
+.tema-opcoes .cor-opcoes button.escolhido { outline: 2px solid var(--destaque); outline-offset: -4px; }
+.tema-opcoes .cor-opcoes button.escolhido::before { display: none; }
+.tema-opcoes .cor-opcoes .apar-cor { margin: 0; }
+[data-menu="cima"] .so-estreito { display: none; }
+@media (min-width: 901px) { [data-menu="cima"] .status-loja { color: var(--forte-texto); } }
+@media (min-width: 901px) and (max-width: 1250px) { [data-menu="cima"] .status-loja .dica-status { display: none; } }
