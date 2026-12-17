@@ -11,9 +11,12 @@
 // estoque, custo, preço de venda dos itens marcados, produto x fornecedor e contas a pagar.
 // QUEM CHAMA: index.html (depois de app.js e alteracoes.js; usa sb, h, R, N, tabela, abrir, gravarPedido, avisar...).
 // REGRAS (iguais às do sistema — wwwroot/js/entrada.js e Data/CompraRepository.cs):
-//   - Custo unitário = (valor dos produtos − desconto + frete + outras + IPI + ICMS-ST) ÷ quantidade na unidade da loja.
+//   - Custo da nota = (valor dos produtos − desconto + frete + outras + IPI + ICMS-ST) ÷ quantidade na unidade da loja.
 //   - Margem inicial = a do cadastro (ou a que o preço atual dá sobre o custo antigo; sem nada, 100%); preço novo =
 //     custo × (1 + margem). Só os itens com "Mudar preço" marcado mudam o preço de venda do produto.
+//   - NOVO CUSTO (Felipe, 17/12/2026): o custo que fica no produto. Vem com o do CADASTRO como sugestão (os proprietários põem nele
+//     um acréscimo para quebras, defeitos e perdas); se a nota ficou mais cara, vem o da nota. Pode ser mudado. Margem e preço novo
+//     saem dele. Não mexe no total da nota nem nas contas a pagar.
 //   - A soma das parcelas tem que fechar com o total da nota (ou desmarcar "Gerar contas a pagar").
 //   - Nota já lançada (mesma chave) não entra de novo; nota já num pedido pendente também não (corrija aquele).
 //   - Fornecedor novo é cadastrado pela loja ao aplicar (se a loja já tiver o CNPJ, usa o de lá).
@@ -94,6 +97,20 @@ function custoItem(it) {
   if (!(it.quantidade > 0)) return 0;
   return r4((it.valor_produtos - it.desconto + it.frete + it.outras + it.ipi + it.icms_st) / it.quantidade);
 }
+// sugestão do novo custo: o do cadastro; se a nota ficou mais cara (ou o produto não tem custo), o da nota
+const sugestaoCusto = (it) => Math.max(Number(it.produto?.preco_compra) || 0, custoItem(it));
+// o custo que vai ficar no produto: o digitado ou a sugestão
+const custoNovo = (it) => (it.custo_manual ? it.custo_digitado : sugestaoCusto(it));
+// digitou um custo: vale se for diferente da sugestão; o produto tem um custo só, então vai para as outras cores também
+function digitarCusto(it, v) {
+  it.custo_manual = v > 0 && Math.abs(v - sugestaoCusto(it)) >= 0.005;
+  it.custo_digitado = it.custo_manual ? r4(v) : null;
+  for (const o of NOTA.itens) if (o.produto && o.produto.produto_id === it.produto.produto_id) {
+    o.custo_manual = it.custo_manual; o.custo_digitado = it.custo_digitado;
+    if (!o.atualizar) sugerirItem(o);
+    else { const c = custoNovo(o); o.margem = c > 0 && o.preco_novo != null ? r2n((o.preco_novo / c - 1) * 100) : null; }
+  }
+}
 const totalNota = () => r2n(NOTA.itens.reduce((s, it) => s + it.valor_produtos - it.desconto + it.frete + it.outras + it.ipi + it.icms_st, 0));
 const somaParcelas = () => r2n(NOTA.parcelas.reduce((s, p) => s + (Number(p.valor) || 0), 0));
 // margem inicial: a do cadastro (ou a que o preço atual dá sobre o custo antigo; sem nada, 100%); preço = custo x (1 + margem)
@@ -103,7 +120,7 @@ function sugerirItem(it) {
   let m = p.margem_lucro;
   if (m == null && p.preco_compra > 0) m = (p.preco_venda / p.preco_compra - 1) * 100;
   it.margem = m == null ? 100 : r2n(m);
-  it.preco_novo = r2n(custoItem(it) * (1 + it.margem / 100));
+  it.preco_novo = r2n(custoNovo(it) * (1 + it.margem / 100));
 }
 
 // ------------------------------------------------------------------ cores do mesmo produto (igual entrada.js do sistema)
@@ -123,7 +140,7 @@ function igualarPreco(it) {
   if (!it.produto) return;
   for (const o of NOTA.itens) {
     if (o === it || o.produto?.produto_id !== it.produto.produto_id) continue;
-    const c = custoItem(o);
+    const c = custoNovo(o);
     o.atualizar = it.atualizar; o.preco_novo = it.preco_novo;
     o.margem = c > 0 && it.preco_novo != null ? r2n((it.preco_novo / c - 1) * 100) : it.margem;
   }
@@ -174,7 +191,7 @@ const palavras = (t) => new Set(String(t || "").normalize("NFD").replace(/[\u030
 const palavrasIguais = (a, b) => { const x = palavras(a), y = palavras(b); return !x.size || !y.size || [...y].some((w) => x.has(w)); };
 // Avisos de um item (s = resposta de conferirNota para ele). Não impedem o envio: quem confere olha e marca.
 function avisosDe(it, s) {
-  const a = [], c = custoItem(it), un = String(it.unidade || "").toUpperCase(), id = it.produto.produto_id;
+  const a = [], c = custoItem(it), cn = custoNovo(it), un = String(it.unidade || "").toUpperCase(), id = it.produto.produto_id;
   if (!s.p.ativo) a.push("Produto inativo no sistema.");
   if (!palavrasIguais(it.descricao_nota, s.p.descricao)) a.push("A descrição da nota não lembra a do produto. Confira se é a mesma peça.");
   if (s.codigoDe) a.push(`Este código do fornecedor estava ligado a ${s.codigoDe}. Passará para este produto.`);
@@ -184,12 +201,12 @@ function avisosDe(it, s) {
   if (it.ncm && s.p.ncm && it.ncm !== s.p.ncm) a.push(`NCM diferente: nota ${it.ncm}, sistema ${s.p.ncm}.`);
   if (un && !UNIDADE_SOLTA.includes(un) && it.quantidade === it.quantidade_nota) a.push(`A nota está em ${un}. Confira quantas peças entram na loja.`);
   if (NOTA.itens.some((o) => o.produto.produto_id === id && Math.abs(custoItem(o) - c) > 0.01)) a.push("Itens do mesmo produto com custos diferentes. Confira se são a mesma peça.");
-  if (s.p.preco_compra > 0 && c > 0) {
-    const v = (c / s.p.preco_compra - 1) * 100;
+  if (s.p.preco_compra > 0 && cn > 0) {
+    const v = (cn / s.p.preco_compra - 1) * 100;
     if (Math.abs(v) > VARIACAO_CUSTO) a.push(`Custo ${v > 0 ? "subiu" : "caiu"} ${N(Math.abs(v))}%: era ${R(s.p.preco_compra)}.`);
   }
   const venda = it.atualizar ? it.preco_novo : s.p.preco_venda;
-  if (venda <= c) a.push(`Preço de venda (${R(venda)}) não passa do custo.`);
+  if (venda <= cn) a.push(`Preço de venda (${R(venda)}) não passa do custo.`);
   return a;
 }
 
@@ -417,7 +434,7 @@ async function telaNota(c, sub) {
       <div class="conf-resumo" data-conf-resumo></div>
       <div class="tabela-rolagem conf-lista"><table class="tabela tabela-compacta">
         <thead><tr><th class="centro">Conferido</th><th>#</th><th class="col-nome">Item da nota</th><th>Código de barras</th>
-          <th class="num">Qtd. nota</th><th class="num">Entra na loja</th><th class="num">Custo un.</th><th>Atenção</th></tr></thead>
+          <th class="num">Qtd. nota</th><th class="num">Entra na loja</th><th class="num">Novo custo</th><th>Atenção</th></tr></thead>
         <tbody data-conf-itens></tbody></table></div>
       <div class="conf-rodape">
         <button type="button" class="btn" data-conf-todos>Marcar os itens sem aviso</button>
@@ -431,11 +448,14 @@ async function telaNota(c, sub) {
   const msg = (t, tipo = "alerta") => ($("#n-msg").innerHTML = t ? `<div class="aviso aviso-${tipo}">${ico(tipo === "ok" ? "ok" : "alerta", 18)}<span>${t}</span></div>` : "");
   const erro = (t) => { $("#n-erro").innerHTML = t ? `${ico("bloqueio", 18)}<span>${h(t)}</span>` : ""; $("#n-erro").hidden = !t; };
 
+  // ---- coluna "Novo custo": campo com a sugestão (ou o digitado) e, embaixo, o custo pela nota e o do cadastro
+  const celulaCusto = (it, cu) => (it.produto ? `<input class="num n-custo" inputmode="decimal" style="width:85px" value="${fmtNum(custoNovo(it), 2)}" aria-label="Novo custo do produto" title="O custo que vai ficar no produto. Não muda o total da nota.">` : "")
+    + `<div class="dica">nota ${cu ? R(cu) : "—"}${it.produto?.preco_compra ? `<br>cadastro ${R(it.produto.preco_compra)}` : ""}</div>`;
   // ---- itens: nota x produto da loja
   function desenharItens() {
     if (n.manual) return desenharItensManual();
     $("#n-itens").innerHTML = tabela(
-      [{ t: "#" }, { t: "Item na nota", q: 1 }, { t: "Produto da loja", q: 1 }, { t: "Qtd. loja", n: 1 }, { t: "Custo un.", n: 1 },
+      [{ t: "#" }, { t: "Item na nota", q: 1 }, { t: "Produto da loja", q: 1 }, { t: "Qtd. loja", n: 1 }, { t: "Novo custo", n: 1 },
        { t: "Preço atual", n: 1 }, { t: "Margem %", n: 1 }, { t: "Preço novo", n: 1 }, { t: "Mudar preço" }],
       n.itens.map((it, k) => {
         const p = it.produto, cu = custoItem(it);
@@ -449,7 +469,7 @@ async function telaNota(c, sub) {
                <div class="dica">estoque ${Q(p.estoque_atual)} ${h(p.unidade || "")} · <button type="button" class="link n-trocar">trocar</button></div>`
             : `<input type="search" class="n-ligar" placeholder="ligar: código, barras ou descrição + Enter" autocomplete="off">`,
           `<input class="num n-qtd" inputmode="decimal" style="width:80px" value="${fmtNum(it.quantidade, 3)}" title="Quantidade na unidade da loja (ex.: caixa com 12 = 12)">`,
-          cu ? R(cu) + (p?.preco_compra ? `<div class="dica">antes ${R(p.preco_compra)}</div>` : "") : "—",
+          celulaCusto(it, cu),
           p ? R(p.preco_venda) : "",
           p ? `<input class="num n-margem" inputmode="decimal" style="width:70px" value="${it.margem == null ? "" : fmtNum(it.margem, 2)}">` : "",
           p ? `<input class="num n-preco" inputmode="decimal" style="width:90px" value="${it.preco_novo == null ? "" : fmtNum(it.preco_novo, 2)}">` : "",
@@ -457,17 +477,18 @@ async function telaNota(c, sub) {
             : `<input type="checkbox" class="n-atu" ${it.atualizar ? "checked" : ""} aria-label="Mudar o preço de venda">`] };
       }),
       [`${n.itens.length} item(ns)`, semLigar() ? `<span class="negativo">${semLigar()} sem produto da loja</span>` : "todos ligados", "", "", "", "", "", "", ""],
-      `Itens da nota <span class="dica">marque "Mudar preço" para gravar o preço novo no produto</span>`);
+      `Itens da nota <span class="dica">marque "Mudar preço" para gravar o preço novo no produto · o "Novo custo" vem do cadastro e pode ser mudado</span>`);
     const linhas = $("#n-itens").querySelectorAll("tr[data-n]");
     linhas.forEach((tr) => {
       const it = n.itens[Number(tr.dataset.n)];
       const q = (s) => tr.querySelector(s);
-      q(".n-qtd").onchange = (e) => { it.quantidade = lerNumero(e.target.value) || 0; if (!it.atualizar) sugerirItem(it); else it.margem = custoItem(it) > 0 ? r2n((it.preco_novo / custoItem(it) - 1) * 100) : null; mudou(); };
+      q(".n-qtd").onchange = (e) => { it.quantidade = lerNumero(e.target.value) || 0; if (!it.atualizar) sugerirItem(it); else it.margem = custoNovo(it) > 0 ? r2n((it.preco_novo / custoNovo(it) - 1) * 100) : null; mudou(); };
       const livre = it.produto && !ocupado.has(it.produto.produto_id);   // pode marcar "Mudar preço"
-      if (q(".n-margem")) q(".n-margem").onchange = (e) => { it.margem = lerNumero(e.target.value) ?? 0; it.preco_novo = r2n(custoItem(it) * (1 + it.margem / 100)); it.atualizar = livre; igualarPreco(it); mudou(); };
-      if (q(".n-preco")) q(".n-preco").onchange = (e) => { it.preco_novo = lerNumero(e.target.value); const cu = custoItem(it); it.margem = cu > 0 && it.preco_novo ? r2n((it.preco_novo / cu - 1) * 100) : null; it.atualizar = livre; igualarPreco(it); mudou(); };
+      if (q(".n-margem")) q(".n-margem").onchange = (e) => { it.margem = lerNumero(e.target.value) ?? 0; it.preco_novo = r2n(custoNovo(it) * (1 + it.margem / 100)); it.atualizar = livre; igualarPreco(it); mudou(); };
+      if (q(".n-preco")) q(".n-preco").onchange = (e) => { it.preco_novo = lerNumero(e.target.value); const cu = custoNovo(it); it.margem = cu > 0 && it.preco_novo ? r2n((it.preco_novo / cu - 1) * 100) : null; it.atualizar = livre; igualarPreco(it); mudou(); };
       if (q(".n-atu")) q(".n-atu").onchange = (e) => { it.atualizar = e.target.checked; igualarPreco(it); mudou(); };
-      if (q(".n-trocar")) q(".n-trocar").onclick = () => { it.produto = null; sugerirItem(it); mudou(); $(`#n-itens tr[data-n="${tr.dataset.n}"] .n-ligar`)?.focus(); };
+      if (q(".n-custo")) q(".n-custo").onchange = (e) => { digitarCusto(it, lerNumero(e.target.value) || 0); mudou(); };
+      if (q(".n-trocar")) q(".n-trocar").onclick = () => { it.produto = null; it.custo_manual = false; sugerirItem(it); mudou(); $(`#n-itens tr[data-n="${tr.dataset.n}"] .n-ligar`)?.focus(); };
       if (q(".n-ligar")) q(".n-ligar").onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); ligarItem(it, e.target.value.trim()); } };
     });
   }
@@ -476,7 +497,7 @@ async function telaNota(c, sub) {
   // ---- nota digitada: itens = produtos da loja com quantidade e valor unitário da nota
   function desenharItensManual() {
     $("#n-itens").innerHTML = !n.itens.length ? `<p class="dica" style="margin:12px 0">Nenhum produto ainda: use "Adicionar produto" acima.</p>` : tabela(
-      [{ t: "#" }, { t: "Produto da loja", q: 1 }, { t: "Qtd.", n: 1 }, { t: "Valor unit. nota", n: 1 }, { t: "Custo un.", n: 1 },
+      [{ t: "#" }, { t: "Produto da loja", q: 1 }, { t: "Qtd.", n: 1 }, { t: "Valor unit. nota", n: 1 }, { t: "Novo custo", n: 1 },
        { t: "Margem %", n: 1 }, { t: "Preço novo", n: 1 }, { t: "Mudar preço" }, { t: "" }],
       n.itens.map((it, k) => {
         const p = it.produto, cu = custoItem(it);
@@ -486,7 +507,7 @@ async function telaNota(c, sub) {
            <div class="dica">estoque ${Q(p.estoque_atual)} ${h(p.unidade || "")}</div>`,
           `<input class="num n-qtd" inputmode="decimal" style="width:75px" value="${fmtNum(it.quantidade, 3)}">`,
           `<input class="num n-vu" inputmode="decimal" style="width:85px" value="${fmtNum(it.valor_unitario || 0, 2)}"><div class="dica">= ${R(it.valor_produtos)}</div>`,
-          cu ? R(cu) + (p.preco_compra ? `<div class="dica">antes ${R(p.preco_compra)}</div>` : "") : "—",
+          celulaCusto(it, cu),
           `<input class="num n-margem" inputmode="decimal" style="width:65px" value="${it.margem == null ? "" : fmtNum(it.margem, 2)}">`,
           `<input class="num n-preco" inputmode="decimal" style="width:85px" value="${it.preco_novo == null ? "" : fmtNum(it.preco_novo, 2)}"><div class="dica">atual ${R(p.preco_venda)}</div>`,
           ocupado.has(p.produto_id) ? `<span title="O preço deste produto já está no pedido pendente nº ${ocupado.get(p.produto_id)}">${ico("bloqueio", 16)} nº ${ocupado.get(p.produto_id)}</span>`
@@ -498,11 +519,12 @@ async function telaNota(c, sub) {
     $("#n-itens").querySelectorAll("tr[data-n]").forEach((tr) => {
       const it = n.itens[Number(tr.dataset.n)], q = (x) => tr.querySelector(x);
       const livre = !ocupado.has(it.produto.produto_id);
-      const reprecificar = () => { ratear(n); if (!it.atualizar) sugerirItem(it); else it.margem = custoItem(it) > 0 ? r2n((it.preco_novo / custoItem(it) - 1) * 100) : null; };
+      const reprecificar = () => { ratear(n); if (!it.atualizar) sugerirItem(it); else it.margem = custoNovo(it) > 0 ? r2n((it.preco_novo / custoNovo(it) - 1) * 100) : null; };
       q(".n-qtd").onchange = (e) => { it.quantidade = lerNumero(e.target.value) || 0; reprecificar(); mudou(); };
+      q(".n-custo").onchange = (e) => { digitarCusto(it, lerNumero(e.target.value) || 0); mudou(); };
       q(".n-vu").onchange = (e) => { it.valor_unitario = r4(lerNumero(e.target.value) || 0); reprecificar(); mudou(); };
-      q(".n-margem").onchange = (e) => { it.margem = lerNumero(e.target.value) ?? 0; it.preco_novo = r2n(custoItem(it) * (1 + it.margem / 100)); it.atualizar = livre; mudou(); };
-      q(".n-preco").onchange = (e) => { it.preco_novo = lerNumero(e.target.value); const cu = custoItem(it); it.margem = cu > 0 && it.preco_novo ? r2n((it.preco_novo / cu - 1) * 100) : null; it.atualizar = livre; mudou(); };
+      q(".n-margem").onchange = (e) => { it.margem = lerNumero(e.target.value) ?? 0; it.preco_novo = r2n(custoNovo(it) * (1 + it.margem / 100)); it.atualizar = livre; mudou(); };
+      q(".n-preco").onchange = (e) => { it.preco_novo = lerNumero(e.target.value); const cu = custoNovo(it); it.margem = cu > 0 && it.preco_novo ? r2n((it.preco_novo / cu - 1) * 100) : null; it.atualizar = livre; mudou(); };
       if (q(".n-atu")) q(".n-atu").onchange = (e) => { it.atualizar = e.target.checked; guardarNota(); };
       q(".n-tirar").onclick = () => { n.itens.splice(Number(tr.dataset.n), 1); mudou(); };
     });
@@ -707,7 +729,7 @@ async function telaNota(c, sub) {
             <td class="num">${k + 1}</td>
             <td>${h(it.descricao_nota)}<div class="dica mono">${h(it.codigo_fornecedor)}</div></td>
             <td>${ean}<div class="dica">${texto[sis[k].situacao] || "a nota não traz"}</div></td>
-            <td class="num">${Q(it.quantidade_nota)} ${h(it.unidade || "")}</td><td class="num">${Q(it.quantidade)}</td><td class="num">${R(custoItem(it))}</td>
+            <td class="num">${Q(it.quantidade_nota)} ${h(it.unidade || "")}</td><td class="num">${Q(it.quantidade)}</td><td class="num">${R(custoNovo(it))}${Math.abs(custoNovo(it) - custoItem(it)) >= 0.005 ? `<div class="dica">nota ${R(custoItem(it))}</div>` : ""}</td>
             <td>${av.length ? av.map((x) => `<div class="conf-texto">${h(x)}</div>`).join("") : '<span class="dica">nada a apontar</span>'}</td></tr>`;
         }).join("");
     }).join("");
@@ -812,6 +834,7 @@ async function telaNota(c, sub) {
         cfop: i.cfop || null, cst: i.cst || null, unidade: i.unidade || null, quantidade_nota: i.quantidade_nota, quantidade: i.quantidade,
         valor_produtos: r2n(i.valor_produtos), desconto: r2n(i.desconto), frete: r2n(i.frete), outras: r2n(i.outras), ipi: r2n(i.ipi),
         icms_st: r2n(i.icms_st), aliquota_icms: i.aliquota_icms ?? null, margem: i.margem,
+        custo_novo: r4(custoNovo(i)), custo_manual: !!i.custo_manual, custo_digitado: i.custo_digitado ?? null,
         atualizar_preco: !!i.atualizar, preco_venda: i.atualizar ? i.preco_novo : null, preco_antes: i.produto.preco_venda,
       })),
     };
