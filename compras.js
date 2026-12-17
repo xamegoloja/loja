@@ -19,6 +19,9 @@
 //     saem dele. Não mexe no total da nota nem nas contas a pagar.
 //   - A soma das parcelas tem que fechar com o total da nota (ou desmarcar "Gerar contas a pagar").
 //   - Nota já lançada (mesma chave) não entra de novo; nota já num pedido pendente também não (corrija aquele).
+//   - CNPJ da nota fora do cadastro (Felipe, 17/12/2026): muitos fornecedores não têm CNPJ. A página sugere os parecidos e quem
+//     envia escolhe: um que já existe ou cadastrar novo. No que já existe, a loja completa o cadastro com os dados da nota (CNPJ,
+//     endereço, telefone...) ao lançar; nome, fantasia e o que já está preenchido em CNPJ e telefone não mudam.
 //   - Fornecedor novo é cadastrado pela loja ao aplicar (se a loja já tiver o CNPJ, usa o de lá).
 //   - Se o preço de venda de um item marcado mudou na loja depois que a web leu, a loja RECUSA o pedido inteiro.
 //     Por isso "Mudar preço" fica travado no produto que já está em outro pedido pendente que mexe no preço
@@ -254,6 +257,44 @@ function corrigirNota(pedido) {
   if (location.hash === "#compras") mostrarAba("compras"); else location.hash = "#compras";
 }
 
+// ---- fornecedor da nota x cadastro
+// Palavras comuns em razão social não identificam ninguém. Mesma lista e regra de Servicos/FornecedorNota.cs (mudou lá, mude aqui).
+const PALAVRAS_COMUNS = new Set(("INDUSTRIA INDUSTRIAL INDUSTRIAS COMERCIO COMERCIAL LTDA EIRELI IMPORTACAO EXPORTACAO IMPORTADORA " +
+  "IMPORTS IMPORT EXPORT DISTRIBUIDORA DISTRIBUICAO ATACADO ATACADISTA VAREJO PRODUTOS ARTIGOS BRASIL TEXTIL TEXTEIS TECIDOS CONFECCOES " +
+  "CONFECCAO BRINQUEDOS BRINQ PLASTICOS PAPELARIA UTILIDADES UTIL DOMESTICAS DOMEST REPRESENTACOES SERVICOS GRUPO CASA PARA").split(" "));
+const palavrasNome = (a, b) => new Set(`${a || ""} ${b || ""}`.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase().split(/[^A-Z0-9]+/)
+  .filter((p) => p.length >= 4 && !PALAVRAS_COMUNS.has(p) && !/^\d+$/.test(p)));
+// Até 6 fornecedores que podem ser o da nota: mesma empresa (8 primeiros dígitos do CNPJ) ou, sem CNPJ, com palavra do nome em comum
+async function fornecedoresParecidos(emitente) {
+  const raiz = digitos(emitente.cnpj).length === 14 ? digitos(emitente.cnpj).slice(0, 8) : null;
+  const nota = palavrasNome(emitente.nome, emitente.nome_fantasia);
+  const pontos = (f) => (digitos(f.cnpj) ? (raiz && digitos(f.cnpj).startsWith(raiz) ? 100 : 0)
+    : [...palavrasNome(f.nome, f.nome_fantasia)].filter((p) => nota.has(p)).length);
+  return (await todas(() => sb.from("fornecedor").select("fornecedor_id,nome,nome_fantasia,cnpj,ativo").eq("ativo", true)))
+    .map((f) => ({ f, p: pontos(f) })).filter((x) => x.p > 0).sort((a, b) => b.p - a.p || b.f.fornecedor_id - a.f.fornecedor_id).slice(0, 6).map((x) => x.f);
+}
+
+// Produto da loja de cada item (na ordem dos itens; null = não achou): 1º código na nota deste fornecedor (entradas anteriores: a
+// tabela que guarda o código de cada cor e, na falta, a antiga, com um código por produto), 2º código de barras (principal ou de outra cor)
+async function produtosDosItens(itens, fornecedorId) {
+  const porCodigo = new Map(), porEan = new Map();
+  if (fornecedorId) {
+    const codigos = [...new Set(itens.map((i) => i.codigo_fornecedor).filter(Boolean))];
+    if (codigos.length) for (const tab of ["produto_fornecedor", "produto_fornecedor_codigo"])      // a 2ª vale mais: escreve por cima
+      for (const x of await uma(sb.from(tab).select("produto_id,codigo_no_fornecedor").eq("fornecedor_id", fornecedorId).in("codigo_no_fornecedor", codigos)))
+        porCodigo.set(x.codigo_no_fornecedor, x.produto_id);
+  }
+  const eans = [...new Set(itens.map((i) => i.ean).filter(Boolean))];
+  if (eans.length) for (const x of await uma(sb.from("produto").select("produto_id,codigo_barras,ativo").in("codigo_barras", eans).order("ativo", { ascending: false })))
+    if (!porEan.has(x.codigo_barras)) porEan.set(x.codigo_barras, x.produto_id);
+  if (eans.length) for (const x of await uma(sb.from("produto_codigo_barras").select("produto_id,codigo_barras").in("codigo_barras", eans)))
+    if (!porEan.has(x.codigo_barras)) porEan.set(x.codigo_barras, x.produto_id);
+  const achados = itens.map((i) => porCodigo.get(i.codigo_fornecedor) ?? porEan.get(i.ean) ?? null);
+  const ids = [...new Set(achados.filter(Boolean))];
+  const prods = ids.length ? Object.fromEntries((await uma(sb.from("produto").select(SEL_PROD).in("produto_id", ids))).map((p) => [p.produto_id, p])) : {};
+  return achados.map((id) => prods[id] || null);
+}
+
 // Monta a nota a partir do XML lido: fornecedor pelo CNPJ, itens ligados aos produtos, duplicatas como boleto
 async function montarNota(nfe) {
   // já lançada? (a nuvem tem as compras dos últimos 2 meses; a loja confere de novo de qualquer jeito)
@@ -267,33 +308,17 @@ async function montarNota(nfe) {
   const forns = await todas(() => sb.from("fornecedor").select("fornecedor_id,nome,nome_fantasia,cnpj,ativo"));
   const forn = forns.filter((f) => digitos(f.cnpj) === cnpj && cnpj).sort((a, b) => b.ativo - a.ativo || a.fornecedor_id - b.fornecedor_id)[0];
 
-  // ligação: 1º código na nota deste fornecedor (entradas anteriores: a tabela que guarda o código de cada cor e, na falta,
-  // a antiga, com um código por produto), 2º código de barras (o principal ou o de outra cor)
-  const porCodigo = new Map(), porEan = new Map();
-  if (forn) {
-    const codigos = [...new Set(nfe.itens.map((i) => i.codigo_fornecedor).filter(Boolean))];
-    if (codigos.length) for (const tab of ["produto_fornecedor", "produto_fornecedor_codigo"])      // a 2ª vale mais: escreve por cima
-      for (const x of await uma(sb.from(tab).select("produto_id,codigo_no_fornecedor").eq("fornecedor_id", forn.fornecedor_id).in("codigo_no_fornecedor", codigos)))
-        porCodigo.set(x.codigo_no_fornecedor, x.produto_id);
-  }
-  const eans = [...new Set(nfe.itens.map((i) => i.ean).filter(Boolean))];
-  if (eans.length) for (const x of await uma(sb.from("produto").select("produto_id,codigo_barras,ativo").in("codigo_barras", eans).order("ativo", { ascending: false })))
-    if (!porEan.has(x.codigo_barras)) porEan.set(x.codigo_barras, x.produto_id);
-  if (eans.length) for (const x of await uma(sb.from("produto_codigo_barras").select("produto_id,codigo_barras").in("codigo_barras", eans)))
-    if (!porEan.has(x.codigo_barras)) porEan.set(x.codigo_barras, x.produto_id);
-  const ids = new Set();
-  for (const i of nfe.itens) { const id = porCodigo.get(i.codigo_fornecedor) ?? porEan.get(i.ean); if (id) ids.add(id); }
-  const prods = ids.size ? Object.fromEntries((await uma(sb.from("produto").select(SEL_PROD).in("produto_id", [...ids]))).map((p) => [p.produto_id, p])) : {};
-
+  const produtos = await produtosDosItens(nfe.itens, forn?.fornecedor_id);
   const cats = (await uma(sb.from("categoria_pagar").select("*").eq("ativo", true).order("descricao")));
   const nota = {
     pedido: null, chave: nfe.chave, numero_nota: nfe.numero_nota, serie: nfe.serie, emissao: nfe.emissao, entrada: hoje(),
     total_nota: nfe.total_nota, fornecedor_id: forn?.fornecedor_id ?? null, fornecedor_nome: forn ? forn.nome_fantasia || forn.nome : nfe.emitente.nome,
-    novo_fornecedor: forn ? null : nfe.emitente, fornecedor_cnpj: cnpj,
+    // não achou pelo CNPJ: fica sem fornecedor até quem envia escolher um que já existe ou "cadastrar novo"
+    novo_fornecedor: null, fornecedor_cnpj: cnpj, emitente: nfe.emitente, atualizar_fornecedor: true,
     categoria_pagar_id: (cats.find((c) => c.descricao.startsWith("Mercadoria")) || cats[0])?.categoria_pagar_id ?? null,
     gerar_contas: true, observacao: "",
-    itens: nfe.itens.map((i) => {
-      const it = { ...i, quantidade: i.quantidade_nota, produto: prods[porCodigo.get(i.codigo_fornecedor) ?? porEan.get(i.ean)] || null, atualizar: false };
+    itens: nfe.itens.map((i, k) => {
+      const it = { ...i, quantidade: i.quantidade_nota, produto: produtos[k], pela_escolha: !!produtos[k], atualizar: false };
       sugerirItem(it);
       return it;
     }),
@@ -313,6 +338,7 @@ async function notaDoPedido(x) {
     manual, despesas: manual ? Object.fromEntries(DESPESAS.map(([k]) => [k, soma(k)])) : undefined,
     pedido: x, chave: d.chave, numero_nota: d.numero_nota, serie: d.serie, emissao: d.emissao, entrada: d.entrada, total_nota: d.total_nota,
     fornecedor_id: d.fornecedor_id ?? null, fornecedor_nome: d.fornecedor_nome, novo_fornecedor: d.novo_fornecedor ?? null, fornecedor_cnpj: d.fornecedor_cnpj,
+    emitente: d.fornecedor_nota ?? d.novo_fornecedor ?? null, atualizar_fornecedor: d.atualizar_fornecedor !== false,
     categoria_pagar_id: d.categoria_pagar_id, gerar_contas: d.gerar_contas !== false, observacao: d.observacao || "",
     itens: d.itens.map((i) => ({ ...i, produto: prods[i.produto_id] || null, margem: i.margem ?? null, preco_novo: i.preco_venda ?? null, atualizar: !!i.atualizar_preco,
       valor_unitario: manual && i.quantidade > 0 ? r4(i.valor_produtos / i.quantidade) : undefined })),
@@ -371,6 +397,7 @@ function telaEscolherXml(c, sub) {
 // ---- passo 2: conferir e enviar
 async function telaNota(c, sub) {
   const n = NOTA;
+  if (!n.manual) n.emitente ??= n.novo_fornecedor;         // rascunho de antes de 17/12/2026
   const [cats, ocupadoTodos] = await Promise.all([uma(sb.from("categoria_pagar").select("*").order("descricao")), produtosOcupados(n.pedido?.id)]);
   // só interessa pedido de preço/produto (outra nota com o mesmo produto não atrapalha a atualização de preço desta)
   const pendTipo = Object.fromEntries((await uma(sb.from("alteracao").select("id,tipo").eq("situacao", "PENDENTE"))).map((x) => [x.id, x.tipo]));
@@ -390,7 +417,7 @@ async function telaNota(c, sub) {
         <input type="search" id="n-add" autocomplete="off" placeholder="código (001-001), código de barras ou descrição + Enter"></div>
     </div></div>` : `
     <div class="painel"><div class="grade">
-      <div class="campo c3"><label>Fornecedor</label><input readonly value="${h(n.fornecedor_nome || "")}"></div>
+      <div class="campo c3"><label>Fornecedor</label><input readonly id="n-forn-nome" value="${h(n.fornecedor_nome || "")}"></div>
       <div class="campo c1"><label>Nota nº</label><input readonly value="${h(n.numero_nota || "")}"></div>
       <div class="campo c1"><label>Série</label><input readonly value="${h(n.serie || "")}"></div>
       <div class="campo c1"><label>Emissão</label><input readonly value="${D(n.emissao)}"></div>
@@ -400,8 +427,8 @@ async function telaNota(c, sub) {
   c.innerHTML = `
     ${cabecalho(n.manual ? "Entrada de nota (digitada)" : "Entrada de nota (XML)", sub)}
     ${n.pedido ? `<div class="nota">Corrigindo o pedido nº ${n.pedido.id}, ainda não aplicado na loja.</div>` : ""}
-    ${n.novo_fornecedor ? `<div class="aviso aviso-alerta">${ico("alerta", 18)}<span>Fornecedor novo: <b>${h(n.novo_fornecedor.nome)}</b> (CNPJ ${h(n.fornecedor_cnpj)}) será cadastrado pela loja ao lançar.</span></div>` : ""}
     ${cabNota}
+    ${!n.manual && n.emitente ? `<div class="painel" id="n-fornecedor" style="margin:16px 0"></div>` : ""}
     <div id="n-msg"></div>
     <div id="n-itens"></div>
     <div class="grade2" style="margin-top:16px">
@@ -545,30 +572,81 @@ async function telaNota(c, sub) {
     const campo = $(`#n-itens tr[data-n="${k}"] .n-qtd`); campo?.focus(); campo?.select();
   }
 
+  // ---- nota por XML: escolher o fornecedor (quando o CNPJ não está no cadastro) e completar o cadastro dele com a nota
+  let fornParecidos = null;
+  async function desenharFornecedor() {
+    const q = $("#n-fornecedor");
+    if (!q) return;
+    $("#n-forn-nome").value = n.fornecedor_nome || "";
+    const quem = `<b>${h(n.emitente.nome)}</b> (CNPJ ${h(n.fornecedor_cnpj || "não informado")})`;
+    if (n.fornecedor_id) {
+      q.innerHTML = `<label class="check"><input type="checkbox" id="n-forn-atualizar" ${n.atualizar_fornecedor !== false ? "checked" : ""}>
+          Atualizar o cadastro de ${h(n.fornecedor_nome)} com os dados da nota</label>
+        <p class="dica">Nota de ${quem}. Ao lançar, a loja completa o que estiver vazio (CNPJ, inscrição, endereço, telefone) e atualiza o endereço. O nome não muda.</p>
+        <button type="button" class="btn btn-pequeno" data-forn="">Trocar o fornecedor</button>`;
+      $("#n-forn-atualizar").onchange = (e) => { n.atualizar_fornecedor = e.target.checked; guardarNota(); };
+    } else if (n.novo_fornecedor) {
+      q.innerHTML = `<div class="aviso aviso-alerta">${ico("alerta", 18)}<span>Fornecedor novo: ${quem} será cadastrado pela loja ao lançar.</span></div>
+        <button type="button" class="btn" data-forn="">Já existe: escolher no cadastro</button>`;
+    } else {
+      fornParecidos ??= await fornecedoresParecidos(n.emitente).catch(() => []);
+      q.innerHTML = `<div class="aviso aviso-alerta">${ico("alerta", 18)}<span>Escolha o fornecedor da nota: ${quem}.
+          Se a loja já tem este fornecedor com outro nome, escolha-o, para não cadastrar duas vezes.</span></div>
+        <p class="dica">${fornParecidos.length ? "Parecidos no cadastro:" : "Não achei nenhum parecido no cadastro."}</p>
+        <div class="caixa-acoes">${fornParecidos.map((f) => `<button type="button" class="btn" data-forn="${f.fornecedor_id}">${h(f.nome)}${f.nome_fantasia ? ` (${h(f.nome_fantasia)})` : ""}</button>`).join("")}
+          <button type="button" class="btn" data-forn="novo">É novo: cadastrar</button></div>
+        <div class="campo" style="margin-top:12px"><label for="n-forn-busca">Procurar outro no cadastro</label>
+          <input type="search" id="n-forn-busca" autocomplete="off" placeholder="nome ou CNPJ + Enter"></div>`;
+      $("#n-forn-busca").onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); buscarFornecedor(e.target.value.trim(), usarFornecedor); } };
+    }
+    q.querySelectorAll("[data-forn]").forEach((b) => (b.onclick = () => usarFornecedor(
+      b.dataset.forn === "novo" ? "novo" : (fornParecidos || []).find((f) => f.fornecedor_id === Number(b.dataset.forn)) || null)));
+  }
+  // f = fornecedor do cadastro, "novo" ou null (voltar a escolher)
+  async function usarFornecedor(f) {
+    const novo = f === "novo";
+    n.fornecedor_id = f && !novo ? f.fornecedor_id : null;
+    n.novo_fornecedor = novo ? n.emitente : null;
+    n.fornecedor_nome = f && !novo ? f.nome_fantasia || f.nome : n.emitente.nome;
+    n.atualizar_fornecedor = true;
+    erro("");
+    // itens ligados pelos códigos do fornecedor anterior: desfaz e procura pelos códigos do escolhido
+    for (const it of n.itens) if (it.pela_escolha) { it.produto = null; it.pela_escolha = false; it.atualizar = false; sugerirItem(it); }
+    const vez = n.fornecedor_id;
+    try {
+      const prods = await produtosDosItens(n.itens, n.fornecedor_id);
+      if (vez !== n.fornecedor_id) return;             // escolheu outro enquanto lia
+      n.itens.forEach((it, k) => { if (!it.produto && prods[k]) { it.produto = prods[k]; it.pela_escolha = true; sugerirItem(it); } });
+    } catch (e) { erro(msgErro(e)); }
+    guardarNota();
+    await desenharFornecedor();
+    mudou();
+  }
+
   // ---- nota digitada: fornecedor (só os já cadastrados; fornecedor novo: cadastrar no sistema da loja ou usar o XML)
-  async function buscarFornecedor(t) {
+  async function buscarFornecedor(t, usar) {
     if (t.length < 2) return;
     const dg = digitos(t);
     let q = sb.from("fornecedor").select("fornecedor_id,nome,nome_fantasia,cnpj,ativo");
     if (dg.length >= 8) q = q.ilike("cnpj", `%${dg}%`);
     else for (const w of t.replace(/[,().%*]/g, " ").split(/\s+/).filter(Boolean)) q = q.or(`nome.ilike.%${w}%,nome_fantasia.ilike.%${w}%`);
     const achou = await uma(q.order("ativo", { ascending: false }).order("nome").limit(30));
-    const escolher = (f) => { n.fornecedor_id = f.fornecedor_id; n.fornecedor_nome = f.nome_fantasia || f.nome; n.fornecedor_cnpj = digitos(f.cnpj || "");
-                              guardarNota(); $("#n-forn").value = n.fornecedor_nome; $("#n-num").focus(); };
+    const escolher = usar || ((f) => { n.fornecedor_id = f.fornecedor_id; n.fornecedor_nome = f.nome_fantasia || f.nome; n.fornecedor_cnpj = digitos(f.cnpj || "");
+                              guardarNota(); $("#n-forn").value = n.fornecedor_nome; $("#n-num").focus(); });
     if (achou.length === 1) return escolher(achou[0]);
     abrir("Escolher o fornecedor", achou.length
       ? tabela([{ t: "Código" }, { t: "Fornecedor", q: 1 }, { t: "CNPJ" }],
           achou.map((f) => ({ cls: "clicavel", attr: `data-esc="${f.fornecedor_id}"`, cel: [f.fornecedor_id,
             h(f.nome_fantasia || f.nome) + (f.nome_fantasia && f.nome_fantasia !== f.nome ? `<div class="dica">${h(f.nome)}</div>` : "") + (f.ativo ? "" : ' <span class="selo selo-cinza">inativo</span>'),
             `<span class="mono">${h(f.cnpj || "")}</span>`] })), null, `${achou.length} encontrado(s) <span class="dica">clique para escolher</span>`)
-      : `<p>Nenhum fornecedor para "${h(t)}". Fornecedor novo: cadastre no sistema da loja (ou, se tiver o XML, use a entrada pelo XML, que cadastra sozinha).</p>`);
+      : `<p>Nenhum fornecedor para "${h(t)}". ${usar ? 'Se for novo, use o botão "É novo: cadastrar".' : "Fornecedor novo: cadastre no sistema da loja (ou, se tiver o XML, use a entrada pelo XML, que cadastra sozinha)."}</p>`);
     $("#janela-corpo").querySelectorAll("[data-esc]").forEach((tr) => (tr.onclick = () => { $("#janela").close(); escolher(achou.find((f) => f.fornecedor_id === Number(tr.dataset.esc))); }));
   }
 
   // ---- ligar um item: código exato / código de barras entra direto; descrição abre a lista para escolher
   async function ligarItem(it, t) {
     return buscarProduto(t, `Ligar: ${it.descricao_nota}`, (p) => {
-      it.produto = p; sugerirItem(it);
+      it.produto = p; it.pela_escolha = false; sugerirItem(it);
       ligarCores(it, p);
       // outra cor deste produto já estava com o preço novo marcado: vale para esta também
       const marcado = n.itens.find((o) => o.atualizar && o.produto?.produto_id === p.produto_id);
@@ -797,6 +875,7 @@ async function telaNota(c, sub) {
         .filter((x) => x.id !== n.pedido?.id && x.dados?.fornecedor_id === n.fornecedor_id && x.dados?.numero_nota === n.numero_nota && (x.dados?.serie || "") === serie);
       if (pend.length) { erro(`Esta nota já está no pedido pendente nº ${pend[0].id}: corrija aquele pedido em "Alterações para a loja".`); return; }
     } catch (e) { erro(msgErro(e)); return; }
+    if (!n.fornecedor_id && !n.novo_fornecedor) { erro("Escolha o fornecedor: um que já existe ou cadastrar novo (quadro no alto da tela)."); $("#n-fornecedor")?.scrollIntoView({ block: "center" }); return; }
     const sem = semLigar();
     if (sem) { erro(`Ligue os ${sem} item(ns) sem produto da loja.`); return; }
     if (n.itens.some((i) => !(i.quantidade > 0))) { erro("Há item com quantidade zero."); return; }
@@ -823,6 +902,7 @@ async function telaNota(c, sub) {
     const dados = {
       fornecedor_id: n.fornecedor_id, fornecedor_nome: n.fornecedor_nome, fornecedor_cnpj: n.fornecedor_cnpj,
       novo_fornecedor: n.fornecedor_id ? null : n.novo_fornecedor,
+      fornecedor_nota: !n.manual && n.fornecedor_id ? n.emitente ?? null : null, atualizar_fornecedor: !n.manual && !!n.fornecedor_id && !!n.emitente && n.atualizar_fornecedor !== false,
       origem: n.manual ? "DIGITADA" : "XML",
       numero_nota: n.numero_nota, serie: n.serie || null, chave: n.chave, emissao: n.emissao, entrada: n.entrada, total_nota: total,
       observacao: n.observacao?.trim() || null, forma_pagamento: n.gerar_contas ? formas : null,
@@ -852,6 +932,7 @@ async function telaNota(c, sub) {
     } catch (e) { erro(msgErro(e)); b.disabled = false; }
   }
 
+  desenharFornecedor();
   desenharItens();
   desenharTotais();
   const sl = semLigar();
