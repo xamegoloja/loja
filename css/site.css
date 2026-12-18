@@ -767,6 +767,8 @@ body.ocupado .barra-espera { opacity: 1; animation: barra-espera 1.4s ease-in-ou
 .tabela-entrada .ligar { position: relative; }
 .tabela-rolagem:has(.lista-busca) { padding-bottom: 310px; }   /* lista da busca aberta: abre espaço para ela não ficar cortada no fim da tabela */
 .tabela-entrada .ligar input { width: 100%; min-width: 220px; }
+/* lista do "ligar" (Felipe, 18/12/2026): mais larga que o campo, para a descrição, o preço e o estoque não ficarem cortados */
+.tabela-entrada .ligar > .lista-busca { right: auto; width: 640px; max-width: calc(100vw - 40px); }
 .tabela-entrada input.invalido { border-color: var(--erro); box-shadow: 0 0 0 2px color-mix(in srgb, var(--erro) 25%, transparent); }
 .tabela-entrada .centro { text-align: center; }
 .lista-busca { position: absolute; z-index: 20; left: 0; right: 0; max-height: 300px; overflow-y: auto; margin-top: 4px; border: 1px solid var(--borda);
